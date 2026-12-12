@@ -23,7 +23,7 @@
   const VIEW_KEY = 'task-board:view';
   const THEME_KEY = 'task-board:theme';
   const DISPLAY_KEY = 'task-board:display';
-  const QUICK_VALUES = ['none', 'overdue', 'today', 'week'];
+  const QUICK_VALUES = ['now', 'none', 'overdue', 'today', 'week'];
   const STATUS_FILTERS = ['all', 'todo', 'in_progress', 'done'];
   const THEME_MODES = ['auto', 'light', 'dark'];
   const ACTIVITY_DAYS = 14;
@@ -39,6 +39,14 @@
     selected: new Set(),
     /** @type {string | null} */
     dragId: null,
+    /** Tasks the Agent is working on right now. @type {Set<string>} */
+    running: new Set(),
+    /** The answer the Agent is writing at the moment. @type {Map<string, string>} */
+    live: new Map(),
+    /** The worklogs the user opened. @type {Set<string>} */
+    openLogs: new Set(),
+    /** The folders of the board. @type {string[]} */
+    folders: [],
     view: {
       q: '',
       status: 'all',
@@ -47,6 +55,7 @@
       hideDone: false,
       quick: 'none',
       tag: '',
+      folder: '',
       archived: 'active',
       group: 'off',
     },
@@ -91,6 +100,10 @@
     quickFilter: document.getElementById('quick-filter'),
     tagBlock: document.getElementById('tag-block'),
     tagFilter: document.getElementById('tag-filter'),
+    folderBlock: document.getElementById('folder-block'),
+    folderFilter: document.getElementById('folder-filter'),
+    folderForm: document.getElementById('folder-form'),
+    folderName: document.getElementById('folder-name'),
     activityBars: document.getElementById('activity-bars'),
     activityStamp: document.getElementById('activity-stamp'),
     kpiTotal: document.getElementById('kpi-total'),
@@ -118,9 +131,12 @@
     taskDue: document.getElementById('task-due'),
     taskTags: document.getElementById('task-tags'),
     taskRepeat: document.getElementById('task-repeat'),
+    taskStartsNow: document.getElementById('task-starts-now'),
+    taskFolder: document.getElementById('task-folder'),
     repeatHint: document.getElementById('repeat-hint'),
     tagOptions: document.getElementById('tag-options'),
     taskSubmit: document.getElementById('task-submit'),
+    taskToChat: document.getElementById('task-to-chat'),
     taskTitleError: document.getElementById('task-title-error'),
     dueHint: document.getElementById('due-hint'),
     formError: document.getElementById('form-error'),
@@ -199,6 +215,7 @@
             hideDone: Boolean(parsed.hideDone),
             quick: QUICK_VALUES.includes(parsed.quick) ? parsed.quick : 'none',
             tag: typeof parsed.tag === 'string' ? parsed.tag : '',
+            folder: typeof parsed.folder === 'string' ? parsed.folder : '',
             archived: parsed.archived === 'archived' ? 'archived' : 'active',
             group: parsed.group === 'due' ? 'due' : 'off',
           };
@@ -365,6 +382,7 @@
     try {
       const payload = await request('/tasks');
       state.tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+      if (Array.isArray(payload.folders)) state.folders = payload.folders.map((item) => String(item));
       state.error = '';
       el.activityStamp.textContent = i18n.formatTime(new Date());
       if (!recoveryNoticeShown && payload.notice) {
@@ -437,7 +455,48 @@
       try {
         const payload = JSON.parse(event.data);
         if (!payload || !Array.isArray(payload.tasks)) return;
+        if (Array.isArray(payload.folders)) state.folders = payload.folders.map((item) => String(item));
+        if (payload.sync) {
+          // The service sends the current state after a reconnect. Take it
+          // quietly: the user was away, so there is nothing to announce.
+          state.tasks = payload.tasks;
+          state.error = '';
+          render();
+          return;
+        }
         applyLiveTasks(payload.tasks);
+      } catch {
+        /* a broken event must not break the board */
+      }
+    });
+
+    // What the Agent does on a task reaches the board while it happens.
+    liveSource.addEventListener('agent', (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (!payload || typeof payload !== 'object') return;
+        if (Array.isArray(payload.running)) {
+          state.running = new Set(payload.running.filter((item) => typeof item === 'string'));
+          render();
+          return;
+        }
+        const taskId = typeof payload.taskId === 'string' ? payload.taskId : '';
+        if (!taskId) return;
+        if (payload.kind === 'state') {
+          if (payload.running) state.running.add(taskId);
+          else {
+            state.running.delete(taskId);
+            state.live.delete(taskId);
+          }
+          render();
+          return;
+        }
+        if (payload.kind === 'text') {
+          state.live.set(taskId, `${state.live.get(taskId) || ''}${payload.text || ''}`);
+          paintLive(taskId);
+          return;
+        }
+        if (payload.kind === 'ask') render();
       } catch {
         /* a broken event must not break the board */
       }
@@ -489,6 +548,7 @@
   }
 
   function matchesQuick(task, quick) {
+    if (quick === 'now') return Boolean(task.startsNow);
     if (quick === 'overdue') return isOverdue(task);
     if (quick === 'today') return Boolean(task.due) && task.due === today();
     if (quick === 'week') {
@@ -597,6 +657,7 @@
       if (state.view.status !== 'all' && task.status !== state.view.status) return false;
       if (state.view.priority !== 'all' && task.priority !== state.view.priority) return false;
       if (state.view.tag && !task.tags.some((tag) => tag.toLowerCase() === state.view.tag.toLowerCase())) return false;
+      if (state.view.folder && (task.folder || '') !== state.view.folder) return false;
       if (!matchesQuick(task, state.view.quick)) return false;
       if (query) {
         const steps = (task.subtasks || []).map((item) => item.title).join(' ');
@@ -609,8 +670,13 @@
     const sort = state.view.sort;
     const byTitle = (a, b) => a.title.localeCompare(b.title, i18n.getLocale() === 'ru' ? 'ru' : 'en');
     const pinnedFirst = (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    // A task marked "start now" has a deadline later, but the work starts now:
+    // it goes to the top of the board under every sort.
+    const nowFirst = (a, b) => Number(Boolean(b.startsNow)) - Number(Boolean(a.startsNow));
 
     return [...list].sort((a, b) => {
+      const now = nowFirst(a, b);
+      if (now !== 0) return now;
       if (sort === 'manual') {
         const diff = (a.order ?? 0) - (b.order ?? 0);
         if (diff !== 0) return diff;
@@ -942,6 +1008,7 @@
     renderDonut();
     renderActivity();
     renderTags();
+    renderFolders();
     renderList();
     renderBulkBar();
   }
@@ -1155,6 +1222,100 @@
     }
   }
 
+  /**
+   * The folders of the board. A chip shows the folder with the number of its
+   * tasks and filters the list, so one group of tasks can be handed to one Agent.
+   */
+  function renderFolders() {
+    /** @type {Map<string, number>} */
+    const counts = new Map();
+    for (const task of state.tasks) {
+      const name = task.folder || '';
+      if (!name) continue;
+      counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    const names = [...new Set([...state.folders, ...counts.keys()])].sort((a, b) =>
+      a.localeCompare(b, i18n.getLocale() === 'ru' ? 'ru' : 'en'),
+    );
+    el.folderFilter.replaceChildren();
+    for (const name of names) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip chip--folder';
+      chip.setAttribute('aria-pressed', String(state.view.folder === name));
+      chip.textContent = `${name} · ${counts.get(name) || 0}`;
+      chip.addEventListener('click', () => {
+        state.view.folder = state.view.folder === name ? '' : name;
+        saveView();
+        render();
+      });
+      el.folderFilter.append(chip);
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'chip chip--remove';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', `${t('folders.remove')}: ${name}`);
+      remove.title = t('folders.remove');
+      remove.addEventListener('click', () => {
+        void removeFolder(name);
+      });
+      el.folderFilter.append(remove);
+    }
+
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'chip chip--add';
+    add.textContent = '+';
+    add.setAttribute('aria-label', t('folders.create'));
+    add.title = t('folders.create');
+    add.addEventListener('click', () => {
+      if (!el.folderForm.hidden) {
+        el.folderForm.hidden = true;
+        return;
+      }
+      el.folderForm.hidden = false;
+      el.folderName.value = '';
+      el.folderName.focus();
+    });
+    el.folderFilter.append(add);
+  }
+
+  /**
+   * Creates a folder.
+   */
+  async function createFolder() {
+    const name = el.folderName.value.trim();
+    if (!name) return;
+    try {
+      const payload = await request('/folders', { method: 'POST', body: JSON.stringify({ name }) });
+      if (Array.isArray(payload.folders)) state.folders = payload.folders.map((item) => String(item));
+      el.folderForm.hidden = true;
+      render();
+      toast(t('folders.created', { name }));
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t('error.generic'));
+    }
+  }
+
+  /**
+   * Deletes a folder. The tasks stay on the board, they just lose the folder.
+   *
+   * @param {string} name
+   */
+  async function removeFolder(name) {
+    try {
+      const payload = await request(`/folders/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      if (Array.isArray(payload.folders)) state.folders = payload.folders.map((item) => String(item));
+      if (state.view.folder === name) state.view.folder = '';
+      saveView();
+      render();
+      toast(t('folders.removed', { name }));
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t('error.generic'));
+    }
+  }
+
   function renderList() {
     const list = visibleTasks();
     /** @type {{ key: string, node: HTMLElement }[]} */
@@ -1216,7 +1377,7 @@
 
   /* ---------------- Groups ---------------- */
 
-  const GROUP_ORDER = ['overdue', 'today', 'tomorrow', 'week', 'later', 'none', 'done'];
+  const GROUP_ORDER = ['now', 'overdue', 'today', 'tomorrow', 'week', 'later', 'none', 'done'];
 
   /**
    * @param {Task} task
@@ -1224,6 +1385,8 @@
    */
   function dueGroup(task) {
     if (task.status === 'done') return 'done';
+    // The deadline can be later, but the work starts now.
+    if (task.startsNow) return 'now';
     if (!task.due) return 'none';
     const days = daysBetween(today(), task.due);
     if (days < 0) return 'overdue';
@@ -1311,6 +1474,21 @@
     const meta = document.createElement('div');
     meta.className = 'task__meta';
 
+    if (task.startsNow) {
+      // The mark can be taken off again with a click.
+      const flag = document.createElement('button');
+      flag.type = 'button';
+      flag.className = 'pill pill--now';
+      flag.textContent = t('flag.now');
+      flag.title = t('field.startsNow.hint');
+      flag.setAttribute('aria-label', `${t('task.startsNow')}: ${task.title}`);
+      flag.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void toggleStartsNow(task);
+      });
+      meta.append(flag);
+    }
+
     const priority = document.createElement('span');
     priority.className = `pill pill--${task.priority}`;
     priority.textContent = t('task.priority', { priority: t(`priority.${task.priority}`) });
@@ -1327,6 +1505,14 @@
       repeat.textContent = t(`repeat.${task.repeat}`);
       repeat.title = t('task.repeat', { rule: t(`repeat.${task.repeat}`) });
       meta.append(repeat);
+    }
+
+    if (task.folder) {
+      const folder = document.createElement('span');
+      folder.className = 'pill pill--folder';
+      folder.textContent = task.folder;
+      folder.title = `${t('field.folder')}: ${task.folder}`;
+      meta.append(folder);
     }
 
     const badge = dueBadge(task);
@@ -1410,8 +1596,24 @@
 
     body.append(meta);
 
+    const worklog = buildWorklog(task);
+    if (worklog) body.append(worklog);
+
     const actions = document.createElement('div');
     actions.className = 'task__actions';
+
+    const run = document.createElement('button');
+    run.type = 'button';
+    const isRunning = state.running.has(task.id);
+    run.className = `btn btn--link btn--icon-only task__run${isRunning ? ' is-running' : ''}`;
+    run.append(icon(isRunning ? ['M7 7h10v10H7z'] : ['M8 5l11 7-11 7z']));
+    run.setAttribute('aria-label', isRunning ? t('btn.stop.aria') : t('btn.run.aria', { title: task.title }));
+    run.setAttribute('title', isRunning ? t('btn.stop') : t('btn.run'));
+    run.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (isRunning) void stopRun(task);
+      else void startRun(task);
+    });
 
     const pin = document.createElement('button');
     pin.type = 'button';
@@ -1455,7 +1657,7 @@
     remove.setAttribute('aria-label', `${t('task.delete')}: ${task.title}`);
     remove.addEventListener('click', () => openDeleteDialog(task));
 
-    actions.append(pin, edit, archive, remove);
+    actions.append(run, pin, edit, archive, remove);
     item.append(check, body, actions);
 
     item.addEventListener('click', (event) => {
@@ -1517,6 +1719,216 @@
     input.addEventListener('blur', () => {
       void finish(true);
     });
+  }
+
+  /* ---------------- The Agent on a task ---------------- */
+
+  /**
+   * The diary of the Agent under a task: what it started, which tools it used
+   * and what it answered.
+   *
+   * @param {Task} task
+   * @returns {HTMLElement | null}
+   */
+  function buildWorklog(task) {
+    const entries = Array.isArray(task.worklog) ? task.worklog : [];
+    const running = state.running.has(task.id);
+    if (!entries.length && !running) return null;
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'worklog';
+
+    const open = state.openLogs.has(task.id) || running;
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'worklog__head';
+    head.setAttribute('aria-expanded', String(open));
+    const label = document.createElement('span');
+    label.textContent = entries.length ? t('worklog.count', { count: entries.length }) : t('worklog.title');
+    const chevron = document.createElement('span');
+    chevron.className = 'worklog__chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    chevron.textContent = '▾';
+    head.append(label, chevron);
+    head.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (state.openLogs.has(task.id)) state.openLogs.delete(task.id);
+      else state.openLogs.add(task.id);
+      const expanded = state.openLogs.has(task.id) || running;
+      wrapper.classList.toggle('is-open', expanded);
+      head.setAttribute('aria-expanded', String(expanded));
+    });
+    wrapper.append(head);
+    wrapper.classList.toggle('is-open', open);
+
+    const list = document.createElement('ol');
+    list.className = 'worklog__list';
+    for (const entry of entries) list.append(buildWorklogItem(entry, task));
+    wrapper.append(list);
+
+    if (running) {
+      const live = document.createElement('div');
+      live.className = 'worklog__live';
+      live.dataset.live = task.id;
+      live.textContent = state.live.get(task.id) || t('worklog.live');
+      wrapper.append(live);
+    }
+    return wrapper;
+  }
+
+  /**
+   * @param {{ kind?: string, text?: string, at?: string, requestId?: string }} entry
+   * @param {Task} task
+   * @returns {HTMLLIElement}
+   */
+  function buildWorklogItem(entry, task) {
+    const item = document.createElement('li');
+    item.className = `worklog__item worklog__item--${entry.kind || 'note'}`;
+
+    const time = document.createElement('span');
+    time.className = 'worklog__time';
+    time.textContent = i18n.formatTime(new Date(entry.at || Date.now()));
+
+    const text = document.createElement('span');
+    text.className = 'worklog__text';
+    text.textContent = worklogText(entry);
+
+    item.append(time, text);
+
+    // The Agent waits for a permission: the user decides here, on the board.
+    if (entry.kind === 'ask' && entry.requestId) {
+      const actions = document.createElement('span');
+      actions.className = 'worklog__actions';
+      const allow = document.createElement('button');
+      allow.type = 'button';
+      allow.className = 'btn btn--link';
+      allow.textContent = t('worklog.allow');
+      allow.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void answerPermission(task, entry.requestId, 'allow');
+      });
+      const deny = document.createElement('button');
+      deny.type = 'button';
+      deny.className = 'btn btn--link btn--link--danger';
+      deny.textContent = t('worklog.deny');
+      deny.addEventListener('click', (event) => {
+        event.stopPropagation();
+        void answerPermission(task, entry.requestId, 'deny');
+      });
+      actions.append(allow, deny);
+      item.append(actions);
+    }
+    return item;
+  }
+
+  /**
+   * @param {{ kind?: string, text?: string }} entry
+   * @returns {string}
+   */
+  function worklogText(entry) {
+    const text = entry.text || '';
+    if (entry.kind === 'run') {
+      if (text === 'start') return t('worklog.run.start');
+      if (text === 'finish') return t('worklog.run.finish');
+      if (text === 'stop') return t('worklog.run.stop');
+      return text;
+    }
+    if (entry.kind === 'tool') return t('worklog.tool', { name: text });
+    if (entry.kind === 'ask') return text ? t('worklog.ask', { name: text }) : t('worklog.ask.empty');
+    return text;
+  }
+
+  /**
+   * Shows the answer the Agent writes at the moment.
+   *
+   * @param {string} taskId
+   */
+  function paintLive(taskId) {
+    const node = el.list.querySelector(`[data-live="${taskId}"]`);
+    if (!node) return;
+    node.textContent = state.live.get(taskId) || t('worklog.live');
+  }
+
+  /**
+   * Lets the Agent work on a task.
+   *
+   * @param {Task} task
+   */
+  async function startRun(task) {
+    try {
+      await request(`/tasks/${encodeURIComponent(task.id)}/run`, { method: 'POST' });
+      state.running.add(task.id);
+      state.live.set(task.id, '');
+      render();
+      toast(t('toast.runStarted'));
+    } catch {
+      toast(t('toast.runFailed'));
+    }
+  }
+
+  /**
+   * @param {Task} task
+   */
+  async function stopRun(task) {
+    try {
+      await request(`/tasks/${encodeURIComponent(task.id)}/stop`, { method: 'POST' });
+      toast(t('toast.runStopped'));
+    } catch {
+      toast(t('toast.runFailed'));
+    }
+  }
+
+  /**
+   * Answers a permission request of the Agent.
+   *
+   * @param {Task} task
+   * @param {string} requestId
+   * @param {'allow' | 'deny'} decision
+   */
+  async function answerPermission(task, requestId, decision) {
+    try {
+      await request(`/tasks/${encodeURIComponent(task.id)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ requestId, decision }),
+      });
+    } catch {
+      toast(t('toast.runFailed'));
+    }
+  }
+
+  /**
+   * The text that hands the task to the chat of the user.
+   *
+   * @param {Task} task
+   * @returns {string}
+   */
+  function chatPrompt(task) {
+    const lines = [t('chat.prompt', { title: task.title })];
+    if (task.note) lines.push(t('chat.prompt.note', { note: task.note }));
+    if (task.due) lines.push(t('chat.prompt.due', { date: formatDue(task.due) }));
+    lines.push(t('chat.prompt.tail'));
+    return lines.join('\n');
+  }
+
+  /**
+   * Puts the task into the composer of the chat, so the Agent of the user can
+   * take it there.
+   *
+   * @param {Task} task
+   */
+  async function handToChat(task) {
+    const composer = window.miniapp && window.miniapp.host ? window.miniapp.host.composer : null;
+    if (!composer || typeof composer.append !== 'function') {
+      toast(t('toast.toChatUnavailable'));
+      return;
+    }
+    try {
+      await composer.append(chatPrompt(task));
+      toast(t('toast.toChat'));
+    } catch (error) {
+      const code = error && typeof error.code === 'string' ? error.code : '';
+      toast(code === 'USER_CANCELLED' ? t('toast.toChatCancelled') : t('toast.toChatUnavailable'));
+    }
   }
 
   /* ---------------- Drag and drop ---------------- */
@@ -1700,6 +2112,19 @@
     }
   }
 
+  /**
+   * Takes the mark "start now" off a task, or puts it on.
+   *
+   * @param {Task} task
+   */
+  async function toggleStartsNow(task) {
+    try {
+      await patchTask(task.id, { startsNow: !task.startsNow });
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t('toast.error'));
+    }
+  }
+
   async function toggleSubtask(task, subtaskId, done) {
     try {
       await patchTask(task.id, { subtask_id: subtaskId, subtask_done: done });
@@ -1791,12 +2216,37 @@
     el.taskDue.value = task ? task.due : '';
     el.taskTags.value = task && task.tags ? task.tags.join(', ') : '';
     el.taskRepeat.value = task && task.repeat ? task.repeat : '';
+    el.taskStartsNow.checked = Boolean(task && task.startsNow);
+    // The folder of the project the task belongs to.
+    el.taskFolder.replaceChildren();
+    const noFolder = document.createElement('option');
+    noFolder.value = '';
+    noFolder.textContent = t('folders.none');
+    el.taskFolder.append(noFolder);
+    for (const name of state.folders) {
+      const option = document.createElement('option');
+      option.value = name;
+      option.textContent = name;
+      el.taskFolder.append(option);
+    }
+    const currentFolder = task && task.folder ? task.folder : '';
+    if (currentFolder && !state.folders.includes(currentFolder)) {
+      // The folder of the task is not on the board yet, so offer it anyway.
+      const option = document.createElement('option');
+      option.value = currentFolder;
+      option.textContent = currentFolder;
+      el.taskFolder.append(option);
+    }
+    el.taskFolder.value = currentFolder;
     draftSubtasks = task && task.subtasks ? task.subtasks.map((item) => ({ ...item })) : [];
     renderSubtaskEditor();
     hideTitleError();
     hideFormError();
     hideDueHint();
     updateRepeatHint();
+    // A task that does not exist yet cannot be handed to the chat.
+    el.taskToChat.hidden = !task;
+    if (task) el.taskToChat.setAttribute('aria-label', t('btn.toChat.aria', { title: task.title }));
     el.taskDialog.showModal();
     el.taskTitle.focus();
   }
@@ -2388,6 +2838,19 @@
       }
     });
 
+    // The task goes to the chat of the user, so their own Agent can take it.
+    el.taskToChat.addEventListener('click', (event) => {
+      event.preventDefault();
+      const task = state.tasks.find((item) => item.id === state.editingId);
+      if (!task) return;
+      void handToChat(task);
+    });
+
+    el.folderForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void createFolder();
+    });
+
     el.taskForm.addEventListener('submit', (event) => {
       event.preventDefault();
       const title = el.taskTitle.value.trim();
@@ -2410,6 +2873,8 @@
           .filter(Boolean),
         subtasks: draftSubtasks.map((subtask) => ({ title: subtask.title, done: subtask.done })),
         repeat: el.taskRepeat.value,
+        startsNow: el.taskStartsNow.checked,
+        folder: el.taskFolder.value,
       };
       el.taskSubmit.disabled = true;
       submitTask(payload)
@@ -2484,6 +2949,12 @@
       }
       openLiveUpdates();
       // The board may have changed from the Agent in the meantime: refresh when the tab comes back.
+      void loadTasks();
+    });
+
+    // The window can come back without a visibility change, for example when
+    // the user returns from another chat. Then the board may be behind.
+    window.addEventListener('focus', () => {
       void loadTasks();
     });
   }

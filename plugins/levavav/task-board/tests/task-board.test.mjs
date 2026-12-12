@@ -12,6 +12,10 @@ const packageRoot = join(here, '..');
 const { start } = await import(pathToFileURL(join(packageRoot, 'miniapp', 'node', 'server.mjs')).href);
 
 const motionSource = readFileSync(join(packageRoot, 'miniapp', 'client', 'motion.js'), 'utf8');
+const dictionarySource = readFileSync(join(packageRoot, 'miniapp', 'client', 'i18n.js'), 'utf8');
+const clientSource = readFileSync(join(packageRoot, 'miniapp', 'client', 'app.js'), 'utf8');
+const pageSource = readFileSync(join(packageRoot, 'miniapp', 'client', 'index.html'), 'utf8');
+const stylesSource = readFileSync(join(packageRoot, 'miniapp', 'client', 'styles.css'), 'utf8');
 
 /**
  * Loads the motion helpers the way the browser does.
@@ -26,6 +30,56 @@ function loadMotion(globals) {
 }
 
 const motion = loadMotion();
+
+/**
+ * Loads the dictionary the way the browser does.
+ * @returns {{ t: (key: string, params?: Record<string, string | number>) => string, setLocale: (next: string) => void }}
+ */
+function loadDictionary() {
+  const sandbox = {
+    window: { localStorage: { getItem: () => null, setItem() {} } },
+    document: { documentElement: { lang: 'ru' } },
+    navigator: { languages: ['ru-RU'], language: 'ru-RU' },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(dictionarySource, sandbox);
+  return sandbox.window.TaskBoardI18n;
+}
+
+/**
+ * The keys of one table of the dictionary, read from the source of the file.
+ * @param {'ru' | 'en'} locale
+ * @returns {Set<string>}
+ */
+function dictionaryKeys(locale) {
+  const keys = new Set();
+  let inside = false;
+  for (const line of dictionarySource.split('\n')) {
+    const table = line.match(/^\s{4}(ru|en): \{\s*$/);
+    if (table) {
+      inside = table[1] === locale;
+      continue;
+    }
+    if (inside && /^\s{4}\},?\s*$/.test(line)) {
+      inside = false;
+      continue;
+    }
+    const key = inside ? line.match(/^\s*'([\w.]+)':/) : null;
+    if (key) keys.add(key[1]);
+  }
+  return keys;
+}
+
+/**
+ * Every key the board asks for, in the script and in the page.
+ * @returns {Set<string>}
+ */
+function usedKeys() {
+  const keys = new Set();
+  for (const match of clientSource.matchAll(/\bt\('([\w.]+)'/g)) keys.add(match[1]);
+  for (const match of pageSource.matchAll(/data-i18n(?:-aria|-placeholder)?="([\w.]+)"/g)) keys.add(match[1]);
+  return keys;
+}
 
 const PORT = 39791;
 const HOST = '127.0.0.1';
@@ -104,6 +158,102 @@ async function callTool(name, args) {
   return answer.body?.result;
 }
 
+/**
+ * A fake Agent, so the run flow can be tested without a Host.
+ */
+function createFakeAgent() {
+  /** @type {{ runs: any[], replies: any[], pending: (() => void) | null, askForPermission: boolean, waitForAbort: boolean, throwOnAbort: boolean }} */
+  const state = { runs: [], replies: [], pending: null, askForPermission: false, waitForAbort: false, throwOnAbort: false };
+  const client = {
+    /**
+     * @param {any} input
+     * @param {any} options
+     */
+    async run(input, options) {
+      const sessionId = input.sessionId || `session-${state.runs.length + 1}`;
+      state.runs.push({ input, sessionId });
+      const onEvent = options && options.onEvent;
+      const signal = options && options.signal;
+      if (onEvent) {
+        onEvent({
+          type: 'turn.started',
+          sessionId,
+          turnId: 'turn-1',
+          model: { providerId: 'test', modelId: 'test' },
+        });
+        onEvent({ type: 'tool.started', sessionId, turnId: 'turn-1', name: 'read_file' });
+        onEvent({ type: 'text.delta', sessionId, turnId: 'turn-1', text: 'Working on it' });
+      }
+
+      if (state.waitForAbort) {
+        await new Promise((resolve) => {
+          const done = () => resolve(undefined);
+          if (!signal) return;
+          if (signal.aborted) done();
+          else signal.addEventListener('abort', done, { once: true });
+        });
+        if (state.throwOnAbort) {
+          // The real Host throws a cancel error instead of returning a result.
+          const error = new Error('Mini App Agent run was cancelled');
+          error.code = 'REQUEST_CANCELLED';
+          throw error;
+        }
+        return { sessionId, turnId: 'turn-1', status: 'aborted' };
+      }
+
+      if (state.askForPermission && onEvent) {
+        const requestId = `request-${state.runs.length}`;
+        onEvent({
+          type: 'permission.requested',
+          sessionId,
+          requestId,
+          toolName: 'bash',
+          reason: 'The Agent wants to run a command.',
+        });
+        await new Promise((resolve) => {
+          state.pending = () => resolve(undefined);
+        });
+      }
+
+      if (onEvent) {
+        onEvent({ type: 'turn.finished', sessionId, turnId: 'turn-1', status: 'finished', text: 'The task is done.' });
+      }
+      return { sessionId, turnId: 'turn-1', status: 'finished', text: 'The task is done.' };
+    },
+    /**
+     * @param {any} input
+     */
+    async reply(input) {
+      state.replies.push(input);
+      if (state.pending) {
+        const resolve = state.pending;
+        state.pending = null;
+        resolve();
+      }
+    },
+  };
+  return { state, client };
+}
+
+/**
+ * Waits until a check returns something true.
+ *
+ * @param {() => Promise<any>} check
+ * @param {number} [timeoutMs]
+ * @returns {Promise<any>}
+ */
+async function waitFor(check, timeoutMs = 4000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const value = await check();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return null;
+}
+
+const fakeAgent = createFakeAgent();
+
 before(async () => {
   dataDir = await mkdtemp(join(tmpdir(), 'task-board-test-'));
   const controller = new AbortController();
@@ -115,6 +265,7 @@ before(async () => {
     signal: controller.signal,
     logger: { info() {}, warn() {}, error() {}, debug() {} },
     capabilities: { has: () => true },
+    agent: fakeAgent.client,
   });
 });
 
@@ -148,6 +299,58 @@ describe('assets', () => {
     const html = String(page.body);
     assert.ok(html.indexOf('assets/motion.js') > -1);
     assert.ok(html.indexOf('assets/motion.js') < html.indexOf('assets/app.js'));
+  });
+
+  it('has the worklog styles and the button that hands a task to the chat', async () => {
+    const page = await http('/dashboard');
+    assert.match(String(page.body), /id="task-to-chat"/);
+    assert.match(stylesSource, /\.worklog__list/);
+    assert.match(stylesSource, /\.task__run/);
+  });
+});
+
+describe('dictionary', () => {
+  const ru = dictionaryKeys('ru');
+  const en = dictionaryKeys('en');
+
+  it('has the same keys in both languages', () => {
+    const onlyRu = [...ru].filter((key) => !en.has(key));
+    const onlyEn = [...en].filter((key) => !ru.has(key));
+    assert.deepEqual(onlyRu, [], `only in Russian: ${onlyRu.join(', ')}`);
+    assert.deepEqual(onlyEn, [], `only in English: ${onlyEn.join(', ')}`);
+  });
+
+  it('answers every key the board asks for', () => {
+    const missing = [...usedKeys()].filter((key) => !ru.has(key) || !en.has(key));
+    assert.deepEqual(missing, [], `missing in the dictionary: ${missing.join(', ')}`);
+  });
+
+  it('has the strings of the Agent run', () => {
+    const keys = [
+      'btn.run',
+      'btn.stop',
+      'btn.toChat',
+      'chat.prompt',
+      'chat.prompt.note',
+      'chat.prompt.due',
+      'chat.prompt.tail',
+      'worklog.title',
+      'worklog.ask',
+      'worklog.live',
+    ];
+    for (const key of keys) assert.ok(ru.has(key) && en.has(key), `${key} is missing`);
+  });
+
+  it('answers a key it does not know with the key itself', () => {
+    const dictionary = loadDictionary();
+    assert.equal(dictionary.t('nope.missing'), 'nope.missing');
+    assert.equal(dictionary.t('worklog.title'), 'Журнал агента');
+    dictionary.setLocale('en');
+    assert.equal(dictionary.t('worklog.title'), 'Agent worklog');
+    assert.equal(
+      dictionary.t('chat.prompt', { title: 'Call the bank' }),
+      'Take the task "Call the bank" from the board and complete it.',
+    );
   });
 });
 
@@ -432,8 +635,90 @@ describe('tasks API', () => {
   });
 });
 
-describe('storage', () => {
-  /** @type {string} */
+  it('keeps the mark "start now" next to the deadline', async () => {
+    const created = await http('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Start now', due: '2026-12-31', startsNow: true }),
+    });
+    assert.equal(created.status, 201);
+    assert.equal(created.body.task.startsNow, true);
+    assert.equal(created.body.task.due, '2026-12-31');
+    const id = created.body.task.id;
+    const patched = await http(`/api/tasks/${id}`, { method: 'PATCH', body: JSON.stringify({ startsNow: false }) });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.body.task.startsNow, false);
+    assert.equal(patched.body.task.due, '2026-12-31');
+  });
+
+describe('folders', () => {
+  it('creates a folder, puts a task into it and removes it again', async () => {
+    const created = await http('/api/folders', { method: 'POST', body: JSON.stringify({ name: 'игра' }) });
+    assert.equal(created.status, 201);
+    assert.ok(created.body.folders.includes('игра'));
+    const list = await http('/api/folders');
+    assert.equal(list.status, 200);
+    assert.ok(list.body.folders.some((item) => item.name === 'игра' && item.count === 0));
+
+    const task = await http('/api/tasks', { method: 'POST', body: JSON.stringify({ title: 'Игра: механика', folder: 'игра' }) });
+    assert.equal(task.status, 201);
+    assert.equal(task.body.task.folder, 'игра');
+    const withTask = await http('/api/folders');
+    assert.ok(withTask.body.folders.some((item) => item.name === 'игра' && item.count === 1));
+
+    const renamed = await http(`/api/folders/${encodeURIComponent('игра')}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name: 'вебсайт' }),
+    });
+    assert.equal(renamed.status, 200);
+    const afterRename = await http('/api/tasks');
+    assert.equal(afterRename.body.tasks.find((item) => item.id === task.body.task.id).folder, 'вебсайт');
+
+    const removed = await http(`/api/folders/${encodeURIComponent('вебсайт')}`, { method: 'DELETE' });
+    assert.equal(removed.status, 200);
+    const afterRemove = await http('/api/tasks');
+    assert.equal(afterRemove.body.tasks.find((item) => item.id === task.body.task.id).folder, '');
+  });
+
+  it('rejects an empty folder name and a duplicate', async () => {
+    const empty = await http('/api/folders', { method: 'POST', body: JSON.stringify({ name: '  ' }) });
+    assert.equal(empty.status, 400);
+    await http('/api/folders', { method: 'POST', body: JSON.stringify({ name: 'сайт' }) });
+    const again = await http('/api/folders', { method: 'POST', body: JSON.stringify({ name: 'сайт' }) });
+    assert.equal(again.status, 400);
+  });
+
+  it('finds a folder no matter how the case is written', async () => {
+    const created = await http('/api/folders', { method: 'POST', body: JSON.stringify({ name: 'Кокос' }) });
+    assert.equal(created.status, 201);
+    assert.ok(created.body.folders.includes('кокос'));
+
+    const task = await http('/api/tasks', { method: 'POST', body: JSON.stringify({ title: 'Механика', folder: 'КОКОС' }) });
+    assert.equal(task.body.task.folder, 'кокос');
+
+    const list = await http('/api/folders');
+    const game = list.body.folders.filter((item) => item.name === 'кокос');
+    assert.equal(game.length, 1);
+    assert.equal(game[0].count, 1);
+
+    const filtered = await callTool('list_tasks', { folder: 'Кокос' });
+    assert.ok(filtered.structuredContent.tasks.some((item) => item.id === task.body.task.id));
+  });
+
+  it('gives the Agent the folders of the board', async () => {
+    const created = await callTool('create_folder', { name: 'игра' });
+    assert.equal(created.isError, false);
+    const folders = await callTool('list_folders', {});
+    assert.ok(folders.structuredContent.folders.some((item) => item.name === 'игра'));
+    const task = await callTool('create_task', { title: 'Механика', folder: 'игра' });
+    const id = task.structuredContent.task.id;
+    const listed = await callTool('list_tasks', { folder: 'игра' });
+    assert.ok(listed.structuredContent.tasks.some((item) => item.id === id));
+    const other = await callTool('list_tasks', { folder: 'сайт' });
+    assert.equal(other.structuredContent.tasks.some((item) => item.id === id), false);
+  });
+});
+
+describe('storage', () => {  /** @type {string} */
   let dir = '';
   /** @type {any} */
   let server = null;
@@ -621,10 +906,13 @@ describe('MCP endpoint', () => {
       'archive_task',
       'board_stats',
       'complete_subtask',
+      'create_folder',
       'create_task',
       'delete_task',
+      'list_folders',
       'list_tags',
       'list_tasks',
+      'log_work',
       'update_task',
     ]);
   });
@@ -744,5 +1032,256 @@ describe('MCP endpoint', () => {
   it('rejects a GET with 405', async () => {
     const response = await fetch(`${base}/mcp/task-board`, { method: 'GET' });
     assert.equal(response.status, 405);
+  });
+
+  it('marks a task as "start now" through the MCP tool', async () => {
+    const created = await callTool('create_task', { title: 'Now', due: '2026-12-31', starts_now: true });
+    assert.equal(created.structuredContent.task.startsNow, true);
+    assert.equal(created.structuredContent.task.due, '2026-12-31');
+    const id = created.structuredContent.task.id;
+    const updated = await callTool('update_task', { id, starts_now: false });
+    assert.equal(updated.structuredContent.task.startsNow, false);
+  });
+});
+
+describe('worklog and the Agent', () => {
+  /**
+   * @param {string} title
+   * @returns {Promise<string>}
+   */
+  async function makeTask(title) {
+    const created = await http('/api/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ title, note: 'the note', priority: 'high', due: '2026-12-31' }),
+    });
+    assert.equal(created.status, 201);
+    return created.body.task.id;
+  }
+
+  /**
+   * @param {string} id
+   * @returns {Promise<any>}
+   */
+  async function readTask(id) {
+    const list = await http('/api/tasks');
+    return list.body.tasks.find((item) => item.id === id);
+  }
+
+  it('writes the change of the Agent into the worklog by itself', async () => {
+    const id = await makeTask('Journal by default');
+    await callTool('update_task', { id, status: 'in_progress' });
+    const task = await readTask(id);
+    const line = task.worklog.find((entry) => entry.kind === 'tool' && entry.text === 'update_task');
+    assert.ok(line, 'the change of the Agent is written into the worklog');
+    await callTool('archive_task', { id, archived: true });
+    const archived = await readTask(id);
+    assert.ok(
+      archived.worklog.some((entry) => entry.kind === 'tool' && entry.text === 'archive_task'),
+      'the archive is written into the worklog too',
+    );
+  });
+
+  it('gives a board that connects the current state', async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const response = await fetch(`${base}/api/events`, { signal: controller.signal });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    try {
+      while (!text.includes('event: tasks')) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += decoder.decode(value, { stream: true });
+      }
+    } catch {
+      /* the abort ends the read */
+    }
+    clearTimeout(timer);
+    controller.abort();
+    assert.match(text, /event: tasks/);
+    assert.match(text, /"sync":true/);
+  });
+
+  it('writes a line to the worklog of a task', async () => {
+    const id = await makeTask('With a worklog');
+    const written = await http(`/api/tasks/${id}/log`, {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'note', text: 'The Agent read the file' }),
+    });
+    assert.equal(written.status, 200);
+    assert.equal(written.body.entry.text, 'The Agent read the file');
+    assert.equal(written.body.entry.kind, 'note');
+    const task = await readTask(id);
+    assert.equal(task.worklog.length, 1);
+    assert.equal(task.worklog[0].text, 'The Agent read the file');
+  });
+
+  it('rejects an empty worklog line and an unknown task', async () => {
+    const id = await makeTask('Nothing to say');
+    const empty = await http(`/api/tasks/${id}/log`, { method: 'POST', body: JSON.stringify({ text: '  ' }) });
+    assert.equal(empty.status, 400);
+    const missing = await http('/api/tasks/not-a-task/log', {
+      method: 'POST',
+      body: JSON.stringify({ text: 'hello' }),
+    });
+    assert.equal(missing.status, 404);
+  });
+
+  it('writes to the worklog through the MCP tool', async () => {
+    const id = await makeTask('Written by the Agent');
+    const result = await callTool('log_work', { id, text: 'Step one is done' });
+    assert.equal(result.isError, false);
+    assert.match(result.content[0].text, /Written to the worklog/);
+    const task = await readTask(id);
+    assert.equal(task.worklog.length, 1);
+    assert.equal(task.worklog[0].kind, 'note');
+    assert.equal(task.worklog[0].text, 'Step one is done');
+  });
+
+  it('reports a missing task to the MCP tool', async () => {
+    const result = await callTool('log_work', { id: 'not-a-task', text: 'hello' });
+    assert.equal(result.isError, true);
+    const empty = await callTool('log_work', { id: 'x', text: '' });
+    assert.equal(empty.isError, true);
+  });
+
+  it('runs the Agent on a task and writes the work into the worklog', async () => {
+    const id = await makeTask('Let the Agent work');
+    fakeAgent.state.askForPermission = false;
+    fakeAgent.state.waitForAbort = false;
+    const response = await http(`/api/tasks/${id}/run`, { method: 'POST' });
+    assert.equal(response.status, 202);
+
+    const finished = await waitFor(async () => {
+      const task = await readTask(id);
+      return task.worklog.some((entry) => entry.kind === 'run' && entry.text === 'finish') ? task : null;
+    });
+    assert.ok(finished, 'the run should have finished');
+
+    const kinds = finished.worklog.map((entry) => entry.kind);
+    assert.ok(kinds.includes('run'), 'the start and the finish are in the log');
+    assert.ok(kinds.includes('tool'), 'the tool call is in the log');
+    assert.ok(kinds.includes('text'), 'the answer of the Agent is in the log');
+    const answer = finished.worklog.find((entry) => entry.kind === 'text');
+    assert.equal(answer.text, 'The task is done.');
+
+    // The Agent got the task details and the id of the task.
+    const run = fakeAgent.state.runs[fakeAgent.state.runs.length - 1];
+    assert.match(run.input.text, /Let the Agent work/);
+    assert.match(run.input.text, /the note/);
+    assert.ok(run.input.text.includes(id));
+  });
+
+  it('remembers the session of a task, so the next run continues it', async () => {
+    const id = await makeTask('One conversation');
+    await http(`/api/tasks/${id}/run`, { method: 'POST' });
+    await waitFor(async () => {
+      const task = await readTask(id);
+      return task.worklog.some((entry) => entry.kind === 'run' && entry.text === 'finish');
+    });
+    await http(`/api/tasks/${id}/run`, { method: 'POST' });
+    await waitFor(async () => fakeAgent.state.runs.length >= 2);
+    const last = fakeAgent.state.runs[fakeAgent.state.runs.length - 1];
+    assert.ok(last.input.sessionId, 'the second run continues the same session');
+  });
+
+  it('stops a running Agent', async () => {
+    const id = await makeTask('Stop me');
+    fakeAgent.state.waitForAbort = true;
+    const response = await http(`/api/tasks/${id}/run`, { method: 'POST' });
+    assert.equal(response.status, 202);
+    await waitFor(async () => fakeAgent.state.runs.length > 0);
+    const stopped = await http(`/api/tasks/${id}/stop`, { method: 'POST' });
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.body.ok, true);
+    const task = await waitFor(async () => {
+      const current = await readTask(id);
+      return current.worklog.some((entry) => entry.kind === 'run' && entry.text === 'stop') ? current : null;
+    });
+    assert.ok(task, 'the stop is written to the worklog');
+    fakeAgent.state.waitForAbort = false;
+  });
+
+  it('writes a plain stop line when the Host cancels the run', async () => {
+    const id = await makeTask('Cancel me');
+    fakeAgent.state.waitForAbort = true;
+    fakeAgent.state.throwOnAbort = true;
+    const response = await http(`/api/tasks/${id}/run`, { method: 'POST' });
+    assert.equal(response.status, 202);
+    await waitFor(async () => fakeAgent.state.runs.length > 0);
+    await http(`/api/tasks/${id}/stop`, { method: 'POST' });
+    const task = await waitFor(async () => {
+      const current = await readTask(id);
+      return current.worklog.some((entry) => entry.kind === 'run' && entry.text === 'stop') ? current : null;
+    });
+    assert.ok(task, 'the stop is written to the worklog');
+    assert.equal(
+      task.worklog.some((entry) => entry.kind === 'error'),
+      false,
+      'a cancelled run is not a failure of the task',
+    );
+    fakeAgent.state.waitForAbort = false;
+    fakeAgent.state.throwOnAbort = false;
+  });
+
+  it('answers a permission request of the Agent', async () => {
+    const id = await makeTask('Ask me');
+    fakeAgent.state.askForPermission = true;
+    const response = await http(`/api/tasks/${id}/run`, { method: 'POST' });
+    assert.equal(response.status, 202);
+
+    const asked = await waitFor(async () => {
+      const task = await readTask(id);
+      return task.worklog.find((entry) => entry.kind === 'ask') || null;
+    });
+    assert.ok(asked, 'the Agent asks for a permission');
+    assert.equal(asked.text, 'bash');
+    assert.ok(asked.requestId, 'the request id travels with the line');
+
+    const answer = await http(`/api/tasks/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ requestId: asked.requestId, decision: 'allow' }),
+    });
+    assert.equal(answer.status, 200);
+    assert.equal(fakeAgent.state.replies.length, 1);
+    assert.equal(fakeAgent.state.replies[0].decision, 'allowOnce');
+    assert.equal(fakeAgent.state.replies[0].requestId, asked.requestId);
+    fakeAgent.state.askForPermission = false;
+  });
+
+  it('reports an unknown permission request', async () => {
+    const response = await http('/api/tasks/any/approve', {
+      method: 'POST',
+      body: JSON.stringify({ requestId: 'nope', decision: 'allow' }),
+    });
+    assert.equal(response.status, 404);
+    const broken = await http('/api/tasks/any/approve', { method: 'POST', body: JSON.stringify({}) });
+    assert.equal(broken.status, 400);
+  });
+
+  it('does not start a second run while the Agent is working', async () => {
+    const id = await makeTask('Only once');
+    fakeAgent.state.waitForAbort = true;
+    await http(`/api/tasks/${id}/run`, { method: 'POST' });
+    await waitFor(async () => fakeAgent.state.runs.length > 0);
+    const second = await http(`/api/tasks/${id}/run`, { method: 'POST' });
+    assert.equal(second.status, 409);
+    await http(`/api/tasks/${id}/stop`, { method: 'POST' });
+    await waitFor(async () => {
+      const task = await readTask(id);
+      return task.worklog.some((entry) => entry.text === 'stop');
+    });
+    fakeAgent.state.waitForAbort = false;
+  });
+
+  it('keeps the worklog short', async () => {
+    const id = await makeTask('A long diary');
+    for (let index = 0; index < 45; index += 1) {
+      await http(`/api/tasks/${id}/log`, { method: 'POST', body: JSON.stringify({ text: `line ${index}` }) });
+    }
+    const task = await readTask(id);
+    assert.ok(task.worklog.length <= 40, `the worklog holds ${task.worklog.length} lines`);
+    assert.equal(task.worklog[task.worklog.length - 1].text, 'line 44');
   });
 });
