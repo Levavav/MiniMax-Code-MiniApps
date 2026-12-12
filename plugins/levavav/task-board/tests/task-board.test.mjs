@@ -309,6 +309,63 @@ describe('assets', () => {
   });
 });
 
+describe('live effects', () => {
+  it('marks the card the Agent works on and the card that waits for an answer', () => {
+    assert.match(clientSource, /task--beaming/);
+    assert.match(clientSource, /task--awaiting/);
+    assert.match(clientSource, /task__beam/);
+    assert.match(clientSource, /task__shimmer/);
+    assert.match(stylesSource, /\.task__beam/);
+    assert.match(stylesSource, /\.task--beaming/);
+    assert.match(stylesSource, /\.task--awaiting/);
+  });
+
+  it('uses the blue of the MiniMax icon', () => {
+    assert.match(stylesSource, /--mcode-neon-1: #017cff/);
+    assert.match(stylesSource, /--mcode-neon-2: #02aeff/);
+    assert.match(stylesSource, /--mcode-neon-3: #76b9ed/);
+  });
+
+  it('moves only when the system allows movement', () => {
+    const block = stylesSource.indexOf('@media (prefers-reduced-motion: no-preference)');
+    assert.ok(block > -1, 'the new motion has its own block');
+    for (const name of ['beam-spin', 'shimmer-sweep', 'gradient-shift', 'donut-breathe', 'dot-pulse']) {
+      const use = stylesSource.indexOf(`animation: ${name}`);
+      assert.ok(use > -1, `${name} is used`);
+      assert.ok(use > block, `${name} only moves inside the block`);
+    }
+    // The old rule stays, so the board also stays calm when the system asks for it.
+    assert.match(stylesSource, /@media \(prefers-reduced-motion: reduce\)/);
+  });
+
+  it('keeps the light on the cards out of the way of the text', () => {
+    assert.match(stylesSource, /\.task__beam \{[^}]*pointer-events: none/);
+    assert.match(stylesSource, /\.task__shimmer \{[^}]*pointer-events: none/);
+    assert.match(clientSource, /beam\.setAttribute\('aria-hidden', 'true'\)/);
+  });
+
+  it('lets the shine pass behind the words of the card', () => {
+    // The card keeps its own layers, so the light of the glass stays behind the text.
+    assert.match(stylesSource, /\.task \{[^}]*isolation: isolate/);
+    assert.match(stylesSource, /\.task__shimmer \{[^}]*z-index: -1/);
+  });
+
+  it('shows the beam even where the browser does not know the angle', () => {
+    assert.match(stylesSource, /from var\(--beam-angle, 0deg\)/);
+    assert.match(stylesSource, /@property --beam-angle/);
+  });
+
+  it('lets the pointer light the counters up', () => {
+    assert.match(clientSource, /initSpotlight/);
+    assert.match(clientSource, /--spot-x/);
+    assert.match(stylesSource, /radial-gradient\(\s*240px circle at var\(--spot-x/);
+  });
+
+  it('gives the main button a soft blue glow', () => {
+    assert.match(stylesSource, /\.btn--primary:hover:not\(:disabled\) \{[^}]*--mcode-neon-soft/);
+  });
+});
+
 describe('dictionary', () => {
   const ru = dictionaryKeys('ru');
   const en = dictionaryKeys('en');
@@ -1248,6 +1305,91 @@ describe('worklog and the Agent', () => {
     assert.equal(fakeAgent.state.replies[0].decision, 'allowOnce');
     assert.equal(fakeAgent.state.replies[0].requestId, asked.requestId);
     fakeAgent.state.askForPermission = false;
+  });
+
+  it('tells the board which task waits for an answer', async () => {
+    const id = await makeTask('Waiting for an answer');
+    fakeAgent.state.askForPermission = true;
+    const controller = new AbortController();
+    const stream = await fetch(`${base}/api/events`, {
+      headers: { accept: 'text/event-stream' },
+      signal: controller.signal,
+    });
+    const reader = stream.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    /**
+     * @param {string} needle
+     * @param {number} timeoutMs
+     * @returns {Promise<boolean>}
+     */
+    const readUntil = async (needle, timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (buffer.includes(needle)) return true;
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 200)),
+        ]);
+        if (chunk.timeout) continue;
+        if (chunk.done) return false;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+      return false;
+    };
+
+    /**
+     * @param {string} needle
+     * @returns {string}
+     */
+    const lineWith = (needle) => buffer.split('\n').find((line) => line.includes(needle)) || '';
+
+    try {
+      const run = await http(`/api/tasks/${id}/run`, { method: 'POST' });
+      assert.equal(run.status, 202);
+
+      assert.ok(await readUntil('"kind":"ask"', 4000), 'the board hears that the Agent asks');
+      assert.ok(lineWith('"kind":"ask"').includes(id), 'the event names the task that waits');
+
+      // A board that opens now sees the waiting task in the list.
+      const second = new AbortController();
+      const later = await fetch(`${base}/api/events`, {
+        headers: { accept: 'text/event-stream' },
+        signal: second.signal,
+      });
+      const laterReader = later.body.getReader();
+      const laterDecoder = new TextDecoder();
+      let laterBuffer = '';
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && !laterBuffer.includes('event: agent')) {
+        const chunk = await Promise.race([
+          laterReader.read(),
+          new Promise((resolve) => setTimeout(() => resolve({ timeout: true }), 200)),
+        ]);
+        if (chunk.timeout) continue;
+        if (chunk.done) break;
+        laterBuffer += laterDecoder.decode(chunk.value, { stream: true });
+      }
+      second.abort();
+      const start = laterBuffer.split('\n').find((line) => line.includes('"awaiting"')) || '';
+      assert.ok(start, 'the stream tells what waits for an answer');
+      assert.ok(start.includes(id), 'the waiting task is named');
+
+      const task = await readTask(id);
+      const request = (task.worklog || []).find((entry) => entry.kind === 'ask');
+      assert.ok(request, 'the request is in the worklog');
+      const answer = await http(`/api/tasks/${id}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ requestId: request.requestId, decision: 'allow' }),
+      });
+      assert.equal(answer.status, 200);
+      assert.ok(await readUntil('"kind":"ask-done"', 4000), 'the board hears that the answer is given');
+      assert.ok(lineWith('"kind":"ask-done"').includes(id), 'the event names the task again');
+    } finally {
+      controller.abort();
+      fakeAgent.state.askForPermission = false;
+    }
   });
 
   it('reports an unknown permission request', async () => {

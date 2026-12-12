@@ -514,7 +514,7 @@ async function dispatchMcpMessage(message, store) {
           protocolVersion:
             params && typeof params.protocolVersion === 'string' ? params.protocolVersion : MCP_PROTOCOL_FALLBACK,
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'task-board', version: '2.5.0' },
+          serverInfo: { name: 'task-board', version: '2.6.0' },
           instructions:
             "These are the user's tasks from the Task Board. Call list_tasks to see the current board before answering anything about tasks. A folder groups the tasks of one project, for example a game or a website: call list_folders to see them, filter list_tasks by folder, and set the folder of a task with create_task or update_task. Every change you make to a task is written into its worklog automatically, and the board shows that to the user. While working on a task, also call log_work after every meaningful step, so the board shows what you did and not only which tool you called.",
         },
@@ -1094,7 +1094,9 @@ async function handleApi(method, apiPath, request, response, store, liveClients,
     response.write(': connected\n\n');
     liveClients.add(response);
     // A board that opens now learns which tasks the Agent is working on.
-    response.write(`event: agent\ndata: ${JSON.stringify({ running: runner.runningIds() })}\n\n`);
+    response.write(
+      `event: agent\ndata: ${JSON.stringify({ running: runner.runningIds(), awaiting: runner.awaitingIds() })}\n\n`,
+    );
     // A board that reconnects may have missed changes, so it gets the current
     // state right away. The flag tells the page to take it without a toast.
     const current = await store.list();
@@ -2162,7 +2164,7 @@ function createStore(context) {
 function createAgentRunner(context, store, broadcast) {
   /** @type {Map<string, { controller: AbortController, sessionId: string }>} */
   const running = new Map();
-  /** @type {Map<string, { sessionId: string, requestId: string }>} */
+  /** @type {Map<string, { sessionId: string, requestId: string, taskId: string }>} */
   const approvals = new Map();
 
   const client = context.agent;
@@ -2223,7 +2225,7 @@ function createAgentRunner(context, store, broadcast) {
     if (type === 'permission.requested') {
       const requestId = String(event.requestId || '');
       const sessionId = String(event.sessionId || '');
-      if (requestId) approvals.set(requestId, { sessionId, requestId });
+      if (requestId) approvals.set(requestId, { sessionId, requestId, taskId });
       await store.appendLog(taskId, {
         kind: 'ask',
         text: String(event.toolName || ''),
@@ -2280,6 +2282,10 @@ function createAgentRunner(context, store, broadcast) {
       }
     } finally {
       running.delete(taskId);
+      // A request that nobody answered any more is not waiting for the user.
+      for (const [requestId, entry] of approvals) {
+        if (entry.taskId === taskId) approvals.delete(requestId);
+      }
       broadcast('agent', { taskId, kind: 'state', running: false });
     }
   };
@@ -2346,6 +2352,8 @@ function createAgentRunner(context, store, broadcast) {
         requestId: pending.requestId,
         decision: decision === 'allow' ? 'allowOnce' : 'deny',
       });
+      // The board knows now that the card does not wait for an answer any more.
+      if (pending.taskId) broadcast('agent', { taskId: pending.taskId, kind: 'ask-done', requestId });
       return true;
     },
     /**
@@ -2360,6 +2368,18 @@ function createAgentRunner(context, store, broadcast) {
      */
     runningIds() {
       return [...running.keys()];
+    },
+    /**
+     * The tasks where the Agent waits for the user to answer.
+     *
+     * @returns {string[]}
+     */
+    awaitingIds() {
+      const ids = new Set();
+      for (const entry of approvals.values()) {
+        if (entry.taskId) ids.add(entry.taskId);
+      }
+      return [...ids];
     },
   };
 }

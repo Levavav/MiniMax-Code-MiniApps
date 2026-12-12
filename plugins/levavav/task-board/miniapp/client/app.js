@@ -41,6 +41,8 @@
     dragId: null,
     /** Tasks the Agent is working on right now. @type {Set<string>} */
     running: new Set(),
+    /** Tasks where the Agent waits for an answer. @type {Set<string>} */
+    awaiting: new Set(),
     /** The answer the Agent is writing at the moment. @type {Map<string, string>} */
     live: new Map(),
     /** The worklogs the user opened. @type {Set<string>} */
@@ -117,6 +119,8 @@
     donutTodo: document.getElementById('donut-todo'),
     donutActive: document.getElementById('donut-active'),
     donutDone: document.getElementById('donut-done'),
+    donut: document.querySelector('.donut'),
+    dotsActive: document.querySelectorAll('.dot--active'),
     legendTodo: document.getElementById('legend-todo'),
     legendActive: document.getElementById('legend-active'),
     legendDone: document.getElementById('legend-done'),
@@ -477,6 +481,9 @@
         if (!payload || typeof payload !== 'object') return;
         if (Array.isArray(payload.running)) {
           state.running = new Set(payload.running.filter((item) => typeof item === 'string'));
+          if (Array.isArray(payload.awaiting)) {
+            state.awaiting = new Set(payload.awaiting.filter((item) => typeof item === 'string'));
+          }
           render();
           return;
         }
@@ -487,6 +494,7 @@
           else {
             state.running.delete(taskId);
             state.live.delete(taskId);
+            state.awaiting.delete(taskId);
           }
           render();
           return;
@@ -496,7 +504,17 @@
           paintLive(taskId);
           return;
         }
-        if (payload.kind === 'ask') render();
+        if (payload.kind === 'ask') {
+          // The Agent waits for an answer, so the card gets a light of its own.
+          state.awaiting.add(taskId);
+          render();
+          return;
+        }
+        if (payload.kind === 'ask-done') {
+          state.awaiting.delete(taskId);
+          render();
+          return;
+        }
       } catch {
         /* a broken event must not break the board */
       }
@@ -956,6 +974,11 @@
         if (delay) node.style.animationDelay = `${delay}ms`;
         // The entrance is over after a moment, so the card can light up again.
         window.setTimeout(() => node.classList.remove('task--enter'), 320 + delay);
+        if (animated) {
+          // A new card gets one soft shine, so the eye finds it on the board.
+          node.classList.add('task--shine');
+          window.setTimeout(() => node.classList.remove('task--shine'), 1000);
+        }
       }
       current.delete(item.key);
       placed.set(item.key, node);
@@ -1072,6 +1095,11 @@
     el.donutTodo.setAttribute('aria-label', t('summary.status', { status: t('status.todo'), count: todo }));
     el.donutActive.setAttribute('aria-label', t('summary.status', { status: t('status.in_progress'), count: active }));
     el.donutDone.setAttribute('aria-label', t('summary.status', { status: t('status.done'), count: done }));
+
+    // Work is going on: the ring breathes and the marks of the active status glow.
+    const alive = active > 0;
+    if (el.donut) el.donut.classList.toggle('donut--alive', alive);
+    for (const dot of el.dotsActive) dot.classList.toggle('is-alive', alive);
   }
 
   function renderActivity() {
@@ -1434,6 +1462,10 @@
     if (task.priority) item.classList.add(`task--${task.priority}`);
     if (state.selected.has(task.id)) item.classList.add('task--selected');
     if (freshTaskId && freshTaskId === task.id) item.classList.add('task--fresh');
+    const isRunning = state.running.has(task.id);
+    const isAwaiting = state.awaiting.has(task.id);
+    if (isRunning) item.classList.add('task--beaming');
+    if (isAwaiting) item.classList.add('task--awaiting');
 
     const check = document.createElement('input');
     check.type = 'checkbox';
@@ -1604,7 +1636,6 @@
 
     const run = document.createElement('button');
     run.type = 'button';
-    const isRunning = state.running.has(task.id);
     run.className = `btn btn--link btn--icon-only task__run${isRunning ? ' is-running' : ''}`;
     run.append(icon(isRunning ? ['M7 7h10v10H7z'] : ['M8 5l11 7-11 7z']));
     run.setAttribute('aria-label', isRunning ? t('btn.stop.aria') : t('btn.run.aria', { title: task.title }));
@@ -1658,7 +1689,16 @@
     remove.addEventListener('click', () => openDeleteDialog(task));
 
     actions.append(run, pin, edit, archive, remove);
-    item.append(check, body, actions);
+
+    // Two layers of light: the beam along the border and the shine over the card.
+    const beam = document.createElement('span');
+    beam.className = 'task__beam';
+    beam.setAttribute('aria-hidden', 'true');
+    const shimmer = document.createElement('span');
+    shimmer.className = 'task__shimmer';
+    shimmer.setAttribute('aria-hidden', 'true');
+
+    item.append(check, body, actions, beam, shimmer);
 
     item.addEventListener('click', (event) => {
       if (!event.ctrlKey && !event.metaKey) return;
@@ -2694,7 +2734,21 @@
 
   /* ---------------- Events ---------------- */
 
+  /**
+   * Lets the spotlight follow the pointer over the counters.
+   */
+  function initSpotlight() {
+    el.overview.addEventListener('mousemove', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('.kpi, .chart-card') : null;
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      target.style.setProperty('--spot-x', `${Math.round(event.clientX - rect.left)}px`);
+      target.style.setProperty('--spot-y', `${Math.round(event.clientY - rect.top)}px`);
+    });
+  }
+
   function initEvents() {
+    initSpotlight();
     el.addTask.addEventListener('click', () => openTaskDialog(null));
     el.refresh.addEventListener('click', () => {
       void loadTasks();

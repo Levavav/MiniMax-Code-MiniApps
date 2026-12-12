@@ -22,7 +22,19 @@
   --mcode-radius-control: 8px;
   --mcode-shadow: 0 0 20px rgb(10 10 10 / 8%);
   --mcode-shadow-raised: 0 8px 28px rgb(10 10 10 / 12%);
+  /* The blue of the MiniMax logo. The board uses it for its own effects only. */
+  --mcode-neon-1: #017cff;
+  --mcode-neon-2: #02aeff;
+  --mcode-neon-3: #76b9ed;
+  --mcode-neon-soft: #017cff24;
+  --mcode-neon-glow: #02aeff40;
   --mcode-ease: 160ms cubic-bezier(0.2, 0, 0.2, 1);
+  /* The blue of the MiniMax icon: the live effects of the board use it. */
+  --mcode-neon-1: #017cff;
+  --mcode-neon-2: #02aeff;
+  --mcode-neon-3: #76b9ed;
+  --mcode-neon-soft: #017cff1f;
+  --mcode-neon-glow: #02aeff33;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -48,6 +60,8 @@
     --mcode-primary-action-text: #171717;
     --mcode-shadow: 0 0 20px rgb(0 0 0 / 40%);
     --mcode-shadow-raised: 0 8px 28px rgb(0 0 0 / 45%);
+    --mcode-neon-soft: #02aeff33;
+    --mcode-neon-glow: #02aeff59;
   }
 }
 
@@ -73,6 +87,8 @@
   --mcode-primary-action-text: #171717;
   --mcode-shadow: 0 0 20px rgb(0 0 0 / 40%);
   --mcode-shadow-raised: 0 8px 28px rgb(0 0 0 / 45%);
+  --mcode-neon-soft: #02aeff33;
+  --mcode-neon-glow: #02aeff59;
 }
 
 *,
@@ -879,6 +895,9 @@ textarea {
 
 .task {
   position: relative;
+  /* The card keeps its own layers to itself: the light of the glass and the
+     beam that runs around the frame stay inside the card. */
+  isolation: isolate;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
@@ -1387,6 +1406,7 @@ textarea {
 
 .btn--primary:hover:not(:disabled) {
   opacity: 0.88;
+  box-shadow: 0 0 0 3px var(--mcode-neon-soft);
 }
 
 .btn--secondary {
@@ -2140,5 +2160,232 @@ dialog[open] {
   }
   to {
     opacity: 1;
+  }
+}
+
+/* ---------- Live effects ---------- */
+
+/* The beam needs a real angle, so the browser can turn it around. */
+@property --beam-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+/* The light that runs along the border of a card the Agent works on. */
+.task__beam {
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  /* The ring sits inside the frame of the card, so it follows its corners. */
+  border-radius: calc(var(--mcode-radius-card) - 1px);
+  pointer-events: none;
+  opacity: 0;
+  background: conic-gradient(
+    from var(--beam-angle, 0deg),
+    transparent 0deg,
+    transparent 215deg,
+    var(--mcode-neon-1) 250deg,
+    var(--mcode-neon-2) 285deg,
+    var(--mcode-neon-3) 315deg,
+    transparent 345deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  /* A small glow, so the light reads as light and not as a line. */
+  filter: drop-shadow(0 0 3px var(--mcode-neon-glow));
+  transition: opacity 240ms var(--mcode-ease);
+}
+
+/* The soft light that slides over a card that has just arrived. */
+.task__shimmer {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  /* Behind the text of the card: the light shines through the glass. */
+  z-index: -1;
+  background-image: linear-gradient(
+    104deg,
+    transparent 38%,
+    var(--mcode-neon-glow) 50%,
+    transparent 62%
+  );
+  background-size: 240% 100%;
+  background-repeat: no-repeat;
+}
+
+/* The Agent works on this card: the light runs along the border. */
+.task--beaming {
+  border-color: color-mix(in srgb, var(--mcode-neon-1) 20%, var(--mcode-border));
+}
+
+.task--beaming .task__beam {
+  opacity: 1;
+}
+
+/* The Agent waits for an answer: the light stands and breathes. */
+.task--awaiting {
+  border-color: color-mix(in srgb, var(--mcode-neon-2) 28%, var(--mcode-border));
+}
+
+.task--awaiting .task__beam {
+  opacity: 1;
+}
+
+/* The spotlight follows the pointer over the counters. */
+.kpi,
+.chart-card {
+  position: relative;
+  isolation: isolate;
+}
+
+.kpi::after,
+.chart-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    240px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    var(--mcode-neon-soft),
+    transparent 70%
+  );
+  transition: opacity 220ms var(--mcode-ease);
+}
+
+.kpi:hover::after,
+.chart-card:hover::after {
+  opacity: 1;
+}
+
+.kpi:hover,
+.chart-card:hover {
+  border-color: color-mix(in srgb, var(--mcode-neon-1) 40%, var(--mcode-border));
+}
+
+/* The halo behind the ring, when the Agent works on a task. */
+.donut {
+  isolation: isolate;
+}
+
+.donut::before {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  z-index: -1;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(circle, var(--mcode-neon-glow) 0%, transparent 68%);
+}
+
+/* Only the motion lives here: with less movement the board stays calm. */
+@media (prefers-reduced-motion: no-preference) {
+  .task--beaming .task__beam {
+    animation: beam-spin 3.4s linear infinite;
+  }
+
+  .task--awaiting .task__beam {
+    animation: beam-spin 7s linear infinite, beam-breathe 2.6s ease-in-out infinite;
+  }
+
+  .task--shine .task__shimmer {
+    opacity: 1;
+    animation: shimmer-sweep 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .task__run.is-running {
+    background-image: linear-gradient(
+      115deg,
+      var(--mcode-neon-soft),
+      transparent 45%,
+      var(--mcode-neon-glow)
+    );
+    background-size: 220% 100%;
+    animation: gradient-shift 3.2s ease-in-out infinite;
+    box-shadow: 0 0 10px -2px var(--mcode-neon-glow);
+  }
+
+  .donut--alive::before {
+    opacity: 1;
+    animation: donut-breathe 3.6s ease-in-out infinite;
+  }
+
+  .dot--active.is-alive {
+    animation: dot-pulse 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes beam-spin {
+  to {
+    --beam-angle: 360deg;
+  }
+}
+
+@keyframes beam-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes shimmer-sweep {
+  from {
+    background-position: 140% 50%;
+  }
+
+  to {
+    background-position: -60% 50%;
+  }
+}
+
+@keyframes gradient-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+
+  50% {
+    background-position: 100% 50%;
+  }
+
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes donut-breathe {
+  0%,
+  100% {
+    transform: scale(0.9);
+    opacity: 0.35;
+  }
+
+  50% {
+    transform: scale(1.08);
+    opacity: 0.9;
+  }
+}
+
+@keyframes dot-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+
+  50% {
+    transform: scale(1.25);
+    opacity: 0.7;
   }
 }
