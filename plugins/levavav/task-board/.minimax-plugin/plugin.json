@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "task-board",
   "displayName": "Task Board",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Interactive task list with search, status and priority filters, sorting, full CRUD, an archive and repeating tasks. The summary above the list filters the board by a click and the page follows the Agent live; tasks are stored on disk and the Agent manages the same tasks through MCP tools.",
   "author": "Levavav",
   "icon": "icon.png",

@@ -238,6 +238,7 @@ export async function start(context) {
     '/dashboard': { body: await readFile(join(clientRoot, 'index.html')), type: HTML_TYPE },
     '/assets/styles.css': { body: await readFile(join(clientRoot, 'styles.css')), type: CSS_TYPE },
     '/assets/i18n.js': { body: await readFile(join(clientRoot, 'i18n.js')), type: JS_TYPE },
+    '/assets/motion.js': { body: await readFile(join(clientRoot, 'motion.js')), type: JS_TYPE },
     '/assets/app.js': { body: await readFile(join(clientRoot, 'app.js')), type: JS_TYPE },
   };
 

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,6 +10,22 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = join(here, '..');
 const { start } = await import(pathToFileURL(join(packageRoot, 'miniapp', 'node', 'server.mjs')).href);
+
+const motionSource = readFileSync(join(packageRoot, 'miniapp', 'client', 'motion.js'), 'utf8');
+
+/**
+ * Loads the motion helpers the way the browser does.
+ * @param {Record<string, unknown>} [globals]
+ * @returns {Record<string, (...args: any[]) => any>}
+ */
+function loadMotion(globals) {
+  const sandbox = { module: { exports: {} }, ...(globals || {}) };
+  vm.createContext(sandbox);
+  vm.runInContext(motionSource, sandbox);
+  return sandbox.module.exports;
+}
+
+const motion = loadMotion();
 
 const PORT = 39791;
 const HOST = '127.0.0.1';
@@ -120,6 +138,87 @@ describe('assets', () => {
     assert.equal(dictionary.status, 200);
     assert.equal(styles.status, 200);
     assert.match(String(script.body), /TaskBoardI18n|task-board/);
+  });
+
+  it('serves the motion helpers and loads them before the board', async () => {
+    const motion = await http('/assets/motion.js');
+    const page = await http('/dashboard');
+    assert.equal(motion.status, 200);
+    assert.match(String(motion.body), /TaskBoardMotion/);
+    const html = String(page.body);
+    assert.ok(html.indexOf('assets/motion.js') > -1);
+    assert.ok(html.indexOf('assets/motion.js') < html.indexOf('assets/app.js'));
+  });
+});
+
+describe('motion helpers', () => {
+  it('counts a number up without leaving the range', () => {
+    assert.equal(motion.counterAt(0, 10, 0), 0);
+    assert.equal(motion.counterAt(0, 10, 1), 10);
+    assert.equal(motion.counterAt(4, 4, 0.3), 4);
+
+    let previous = 0;
+    for (let step = 0; step <= 20; step += 1) {
+      const value = motion.counterAt(0, 10, step / 20);
+      assert.ok(value >= 0 && value <= 10, `${value} is outside of the range`);
+      assert.ok(value >= previous, 'the counter must not go back');
+      previous = value;
+    }
+  });
+
+  it('counts a number down without going past the target', () => {
+    assert.equal(motion.counterAt(10, 0, 0), 10);
+    assert.equal(motion.counterAt(10, 0, 1), 0);
+    for (let step = 0; step <= 20; step += 1) {
+      const value = motion.counterAt(10, 0, step / 20);
+      assert.ok(value >= 0 && value <= 10);
+    }
+  });
+
+  it('starts and ends a spring on the target', () => {
+    assert.equal(Math.round(motion.easeSpring(0) * 1000) / 1000, 0);
+    assert.equal(Math.round(motion.easeSpring(1) * 1000) / 1000, 1);
+    let highest = 0;
+    for (let step = 0; step <= 20; step += 1) {
+      highest = Math.max(highest, motion.easeSpring(step / 20));
+    }
+    assert.ok(highest > 1, 'the spring has to overshoot a little');
+  });
+
+  it('measures how far a card has to travel', () => {
+    const delta = motion.flipDelta({ left: 100, top: 50 }, { left: 40, top: 90 });
+    assert.equal(delta.dx, 60);
+    assert.equal(delta.dy, -40);
+    const empty = motion.flipDelta(null, { left: 10, top: 10 });
+    assert.equal(empty.dx, 0);
+    assert.equal(empty.dy, 0);
+  });
+
+  it('does not animate a card that barely moved', () => {
+    assert.equal(motion.shouldFlip(0.2, 0.3), false);
+    assert.equal(motion.shouldFlip(12, 0), true);
+    assert.equal(motion.shouldFlip(0, -8), true);
+  });
+
+  it('lets new cards arrive one after another, but not forever', () => {
+    assert.equal(motion.cascadeDelay(0, 24, 6), 0);
+    assert.equal(motion.cascadeDelay(3, 24, 6), 72);
+    assert.equal(motion.cascadeDelay(30, 24, 6), 144);
+    assert.equal(motion.cascadeDelay(3, 0, 6), 0);
+  });
+
+  it('respects the reduced motion setting of the system', () => {
+    const quiet = loadMotion({ window: { matchMedia: () => ({ matches: true }) } });
+    assert.equal(quiet.prefersReducedMotion(), true);
+    const normal = loadMotion({ window: { matchMedia: () => ({ matches: false }) } });
+    assert.equal(normal.prefersReducedMotion(), false);
+    assert.equal(motion.prefersReducedMotion(), false);
+  });
+
+  it('checks whether the browser knows the View Transitions API', () => {
+    assert.equal(motion.supportsViewTransitions(), false);
+    const modern = loadMotion({ document: { startViewTransition: () => ({}) } });
+    assert.equal(modern.supportsViewTransitions(), true);
   });
 });
 

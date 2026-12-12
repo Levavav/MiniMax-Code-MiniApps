@@ -32,6 +32,7 @@
 - **独立窗口**：页眉的按钮可以把看板从侧栏挪到独立窗口（可固定到任务栏）。
 - **唯一数据源**：页面和 Agent 操作同一份数据。
 - **实时更新**：看板会跟随 Agent。在对话里新建、关闭或调整优先级的任务，会立刻出现在打开的页面上，无需刷新——变化的卡片会短暂高亮。
+- **会解释的动效**：排序、筛选或分组时，卡片会滑到新的位置；新卡片依次出现；被删掉的卡片会收拢消失而不是突然不见；统计块里的数字会滚动到新值而不是跳变；活跃度柱状图会生长。系统里的「减少动态效果」设置会关掉这一切，浏览器的 View Transitions API 也只在它存在的地方才使用。
 
 ## 键盘快捷键
 
@@ -86,13 +87,14 @@
 .minimax-plugin/plugin.json   插件清单：名称、版本、图标、MCP 文件引用
 servers.mcp.json              MCP 服务器描述（Streamable HTTP）
 miniapp/miniapp.json          Mini App 声明：页面路径、窗口、MCP 端点、.task 文件处理
-miniapp/client/               页面：index.html、styles.css、i18n.js、app.js
+miniapp/client/               页面：index.html、styles.css、i18n.js、motion.js、app.js
 miniapp/node/server.mjs       Node 服务：HTTP 服务、REST API、MCP 端点、文件存储
 tests/task-board.test.mjs     通过 HTTP 与 MCP 驱动服务的测试集
 ```
 
 - **页面**（`client/`）是普通的 HTML/CSS/JS，只负责渲染和请求服务，不含业务逻辑。
 - **字典**（`client/i18n.js`）保存全部可见文案（俄语与英语），并按当前语言格式化日期和时间。
+- **动效助手**（`client/motion.js`）装着动画背后的小数学：弹簧、计数器、卡片要移动的距离、卡片依次出现的延迟。它们不碰 DOM，所以测试无需浏览器也能检查。
 - **Node 服务**（`node/server.mjs`）是整个应用唯一的进程：持有端口（由 MiniMax Code 分配）、提供 REST API、`/mcp/task-board` MCP 端点和 `/api/events` 事件流，并把数据写到磁盘。
 - **页面通过 `/api/events` 监听服务**（Server-Sent Events），所以 Agent 的改动会实时到达打开的看板，无需刷新。页面隐藏时断开，重新可见时再连上。
 - **存储**是插件数据目录里的 `tasks.json`。写入是原子的——先写临时文件再重命名覆盖，因此即使进程在写入途中被杀，文件也不会损坏。
@@ -108,6 +110,7 @@ tests/task-board.test.mjs     通过 HTTP 与 MCP 驱动服务的测试集
 - 由宿主提供的一个 Node.js 进程；ESM 入口，只用 `node:http`，没有第三方运行时依赖。
 - 插件声明了 `surface.window`、`fileHandlers` 和 `engines.mcode`，因此需要 MiniMax Code 3.1.20 或更高版本。
 - 在该版本上做过端到端验证：带日期解析的创建、编辑、删除、撤销、批量操作、拖拽排序、筛选、搜索、两种语言、两种主题，以及刷新后数据仍在。
+- 动效在应用面板里验证过：排序时卡片滑到新位置，切到归档时卡片收拢消失，切回来时依次出现，Agent 新建的任务会高亮并在提示条里报出名字，计数器会滚动。
 
 ## 数据与权限
 
@@ -145,12 +148,14 @@ tests/task-board.test.mjs     通过 HTTP 与 MCP 驱动服务的测试集
 ```bash
 node --check miniapp/node/server.mjs     # 服务端语法
 node --check miniapp/client/app.js       # 客户端语法
+node --check miniapp/client/motion.js    # 动效助手语法
 node --test tests/task-board.test.mjs    # 完整测试集
 ```
 
 测试会在临时数据目录上启动服务，并通过 HTTP 与 MCP 驱动它：
 
-- 资源：页面、样式表、客户端脚本和字典都能正常返回。
+- 资源：页面、样式表、客户端脚本、动效助手和字典都能正常返回，动效助手在看板脚本之前加载。
+- 动效助手：计数器不会越出旧值与新值之间，弹簧从目标值出发并停在目标值，位移距离计算正确，几乎没动过的卡片不会被动画，出现的延迟有上限，系统「减少动态效果」设置能被读到，View Transitions API 也只在存在时才能被识别。
 - 增删改查与校验：带标签和子任务的创建、空标题 → 400、错误日期 → 400、标签过多 → 400、PATCH、PATCH 不存在的 id → 404、DELETE、DELETE 不存在的 id → 404。
 - 新增接口：重排、批量更新、批量删除、撤销，以及「没有可撤销内容」的响应。
 - 存储：文件损坏时已保存的任务会从备份恢复；示例任务的修改能跨重启保留；没有备份的损坏文件不会被覆盖；撤销历史能跨重启保留；损坏的撤销文件会被忽略。

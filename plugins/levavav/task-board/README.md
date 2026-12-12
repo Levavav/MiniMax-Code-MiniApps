@@ -32,6 +32,7 @@ A Mini App for MiniMax Code: a task list with search, filters, sorting and full 
 - **Pop-out window**: a button in the header moves the board from the panel into its own window (it can be pinned to the taskbar).
 - **One source of truth**: the page and the Agent work against the same database.
 - **Live updates**: the board follows the Agent. A task that is created, closed or re-prioritised in a chat appears on the open page right away, without a reload — the changed card is highlighted for a moment.
+- **Motion that explains**: cards slide to their new place when the list is sorted, filtered or grouped, new cards arrive one after another, removed cards shrink away instead of blinking out, the numbers in the tiles count up instead of jumping, and the activity bars grow. The system setting "reduce motion" switches all of it off, and the browser's own View Transitions API is used only where it exists.
 
 ## Keyboard shortcuts
 
@@ -86,13 +87,14 @@ Example requests:
 .minimax-plugin/plugin.json   plugin manifest: name, version, icon, MCP file reference
 servers.mcp.json              MCP server description (Streamable HTTP)
 miniapp/miniapp.json          Mini App declaration: page path, window, MCP endpoint, .task handler
-miniapp/client/               the page: index.html, styles.css, i18n.js, app.js
+miniapp/client/               the page: index.html, styles.css, i18n.js, motion.js, app.js
 miniapp/node/server.mjs       Node service: HTTP server, REST API, MCP endpoint, file storage
 tests/task-board.test.mjs     the test suite that drives the service over HTTP and MCP
 ```
 
 - **The page** (`client/`) is plain HTML/CSS/JS. It only draws and asks the service for data; it holds no business logic.
 - **The dictionary** (`client/i18n.js`) holds every visible string in Russian and English, with the date and time formats of the active language.
+- **The motion helpers** (`client/motion.js`) hold the small maths behind the animation — the spring, the counter, the distance a card has to travel, the delay between arriving cards. They do not touch the DOM, so the test suite can check them without a browser.
 - **The Node service** (`node/server.mjs`) is a single process for the whole app: it holds the port assigned by MiniMax Code, serves the REST API, the `/mcp/task-board` MCP endpoint and the `/api/events` stream, and writes the data to disk.
 - **The page listens to the service** on `/api/events` (Server-Sent Events), so a change made by the Agent arrives at the open board without a reload. The stream is closed when the page is hidden and reopened when it comes back.
 - **Storage** is a `tasks.json` file in the plugin's own data directory. Writes are atomic — a temporary file is renamed over the target — so the file cannot be corrupted if the process is killed mid-write.
@@ -108,6 +110,7 @@ There are no host bindings: no tokens, no keys, no external services. Everything
 - One Node.js process supplied by the Host; ESM entry point, `node:http` only, no third-party runtime dependencies.
 - The package declares `surface.window`, `fileHandlers` and `engines.mcode`, so it installs on MiniMax Code 3.1.20 or later.
 - The board was exercised end to end on that build: create with a parsed due date, edit, delete, undo, bulk actions, drag and drop, filters, search, both languages, both themes, and a reload with the data intact.
+- The motion was checked in the app panel: sorting slides the cards to their new place, switching to the archive shrinks the cards away, coming back brings them in one after another, a task that the Agent adds lights up and is named in a toast, and the counters count up.
 
 ## Data & access
 
@@ -145,12 +148,14 @@ The package builds and checks without a bundler — it is plain Node and static 
 ```bash
 node --check miniapp/node/server.mjs     # service syntax
 node --check miniapp/client/app.js       # client syntax
+node --check miniapp/client/motion.js    # motion helpers syntax
 node --test tests/task-board.test.mjs    # the whole suite
 ```
 
 The test suite starts the service on a temporary data directory and drives it over HTTP and MCP:
 
-- Assets: the page, the stylesheet, the client script and the dictionary are served.
+- Assets: the page, the stylesheet, the client script, the motion helpers and the dictionary are served, and the motion helpers are loaded before the board script.
+- The motion helpers: the counter never leaves the range between the old and the new value, the spring starts and ends on the target, the distance a card has to travel is measured correctly, a card that barely moved is not animated, the arrival delay is capped, the reduced-motion setting is read, and the View Transitions API is detected only where it exists.
 - CRUD and validation: create with tags and subtasks, empty title → 400, malformed due date → 400, too many tags → 400, PATCH, PATCH of an unknown id → 404, DELETE, DELETE of an unknown id → 404.
 - New endpoints: reorder, bulk update, bulk delete, undo, and the "nothing to undo" answer.
 - Storage: the saved tasks come back from the backup when the file is damaged, the demo rows keep their edits across a restart, a damaged file without a backup is not overwritten, the undo history survives a restart and a damaged undo file is ignored.

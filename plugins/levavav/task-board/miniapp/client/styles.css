@@ -1760,8 +1760,17 @@ kbd {
   border-color: var(--mcode-border-strong);
 }
 
+/* A new card arrives: it fades in and takes its place. */
+.task--enter {
+  animation: task-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* A card the Agent has just touched lights up for a moment. */
 .task--fresh {
-  animation: task-in 240ms ease-out;
+  border-color: var(--mcode-accent);
+  background: var(--mcode-accent-soft);
+  transform: scale(1.004);
+  transition-duration: 420ms;
 }
 
 @keyframes task-in {
@@ -1803,7 +1812,106 @@ dialog[open] {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+  }
+}
+
+/* ---------- Motion ---------- */
+
+/* The list anchors the cards that are on their way out. */
+.task-list {
+  position: relative;
+}
+
+/* A card that leaves shrinks away instead of blinking out. */
+.task--leaving {
+  pointer-events: none;
+  z-index: 2;
+}
+
+.task--leave {
+  animation: task-leave 220ms ease-in forwards;
+}
+
+@keyframes task-leave {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+/* A finished task gets a short accent. */
+.task--pop {
+  animation: task-pop 320ms ease-out;
+}
+
+@keyframes task-pop {
+  0% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.012);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* The card that is being dragged lifts off the board. */
+.task--dragging {
+  opacity: 0.5;
+  transform: scale(1.008);
+  box-shadow: var(--mcode-shadow-raised);
+  cursor: grabbing;
+}
+
+/* The line that shows where the card will land. */
+.task--drop-before::after,
+.task--drop-after::after {
+  animation: drop-line-in 180ms var(--mcode-ease);
+}
+
+@keyframes drop-line-in {
+  from {
+    opacity: 0;
+    transform: scaleX(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+/* A soft cross-fade where the browser knows the View Transitions API. */
+::view-transition-old(root) {
+  animation: view-out 160ms ease-in;
+}
+
+::view-transition-new(root) {
+  animation: view-in 220ms ease-out;
+}
+
+@keyframes view-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes view-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }

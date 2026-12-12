@@ -178,6 +178,8 @@
       'toast.archived': 'Задача в архиве.',
       'toast.unarchived': 'Задача возвращена из архива.',
       'toast.repeated': 'Создано следующее повторение.',
+      'toast.agentAdded': 'Агент добавил задачу: {title}.',
+      'toast.agentUpdated': 'Агент обновил задачу: {title}.',
 
       'view.label': 'Вид',
       'view.active': 'Активные',
@@ -411,6 +413,8 @@
       'toast.archived': 'Task moved to the archive.',
       'toast.unarchived': 'Task restored from the archive.',
       'toast.repeated': 'The next occurrence was created.',
+      'toast.agentAdded': 'The Agent added a task: {title}.',
+      'toast.agentUpdated': 'The Agent updated a task: {title}.',
 
       'view.label': 'View',
       'view.active': 'Active',

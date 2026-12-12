@@ -6,6 +6,19 @@
   const i18n = window.TaskBoardI18n;
   const t = (key, params) => i18n.t(key, params);
 
+  // The motion helpers live in their own file, so the tests can check them
+  // without a browser. The board still works if the file is missing.
+  const motion = window.TaskBoardMotion || {
+    clamp01: (value) => Math.min(1, Math.max(0, Number(value) || 0)),
+    easeSpring: (progress) => Math.min(1, Math.max(0, Number(progress) || 0)),
+    counterAt: (_from, to, progress) => (progress >= 1 ? to : to),
+    flipDelta: () => ({ dx: 0, dy: 0 }),
+    shouldFlip: () => false,
+    cascadeDelay: () => 0,
+    prefersReducedMotion: () => false,
+    supportsViewTransitions: () => false,
+  };
+
   const PRIORITY_ORDER = { high: 0, medium: 1, low: 2 };
   const VIEW_KEY = 'task-board:view';
   const THEME_KEY = 'task-board:theme';
@@ -262,7 +275,8 @@
 
   function cycleTheme() {
     const current = themeMode();
-    applyTheme(THEME_MODES[(THEME_MODES.indexOf(current) + 1) % THEME_MODES.length]);
+    const next = THEME_MODES[(THEME_MODES.indexOf(current) + 1) % THEME_MODES.length];
+    withViewTransition(() => applyTheme(next));
   }
 
   /* ---------------- Language ---------------- */
@@ -274,7 +288,9 @@
   }
 
   function toggleLocale() {
-    i18n.setLocale(i18n.nextLocale());
+    withViewTransition(() => {
+      i18n.setLocale(i18n.nextLocale());
+    });
   }
 
   /* ---------------- Detached window ---------------- */
@@ -377,6 +393,8 @@
       const stamp = previous.get(task.id);
       return stamp !== undefined && stamp !== task.updatedAt;
     });
+    // A task the Agent has just created is new to the board.
+    const added = tasks.filter((task) => !previous.has(task.id));
 
     // A task the Agent removed must not stay in the selection.
     for (const id of [...state.selected]) {
@@ -386,13 +404,23 @@
     state.tasks = tasks;
     state.error = '';
 
-    if (changed.length) {
+    const highlight = added[0] || changed[0];
+    if (highlight) {
       // The changed card gets the short entrance animation, so the eye catches it.
-      freshTaskId = changed[0].id;
+      freshTaskId = highlight.id;
       window.setTimeout(() => {
-        if (freshTaskId === changed[0].id) freshTaskId = '';
+        if (freshTaskId === highlight.id) freshTaskId = '';
       }, 700);
     }
+
+    // The Agent works on the same board, so the page says what happened.
+    const notice = added[0]
+      ? t('toast.agentAdded', { title: added[0].title })
+      : changed[0]
+        ? t('toast.agentUpdated', { title: changed[0].title })
+        : '';
+    if (notice) toast(notice);
+
     render();
   }
 
@@ -639,6 +667,268 @@
     return svg;
   }
 
+  /* ---------------- Motion ---------------- */
+
+  // While a view transition is on screen, the cards must not move on their own.
+  let skipFlip = false;
+
+  // The board moves, but only when the user is happy with movement.
+  function prefersReducedMotion() {
+    return motion.prefersReducedMotion();
+  }
+
+  function supportsViewTransitions() {
+    return motion.supportsViewTransitions();
+  }
+
+  /**
+   * Runs a change with a soft cross-fade where the browser knows how to do it.
+   * @param {() => void} update
+   */
+  function withViewTransition(update) {
+    if (!supportsViewTransitions() || prefersReducedMotion()) {
+      update();
+      return;
+    }
+    skipFlip = true;
+    try {
+      const transition = document.startViewTransition(() => {
+        update();
+      });
+      transition.finished
+        .catch(() => {})
+        .finally(() => {
+          skipFlip = false;
+        });
+    } catch {
+      skipFlip = false;
+      update();
+    }
+  }
+
+  /** @type {WeakMap<HTMLElement, number>} */
+  const counterFrames = new WeakMap();
+
+  /**
+   * Counts a number up or down instead of snapping it.
+   * @param {HTMLElement} node
+   * @param {number} value
+   * @param {(value: number) => string} [format]
+   */
+  function setCounter(node, value, format) {
+    const paint = format || ((number) => String(number));
+    const stored = node.dataset.count;
+    const from = stored === undefined ? value : Number(stored);
+    node.dataset.count = String(value);
+
+    const frame = counterFrames.get(node);
+    if (frame) {
+      window.cancelAnimationFrame(frame);
+      counterFrames.delete(node);
+    }
+
+    if (prefersReducedMotion() || !Number.isFinite(from) || from === value) {
+      node.textContent = paint(value);
+      return;
+    }
+
+    const duration = 420;
+    const start = performance.now();
+    const step = (now) => {
+      const progress = Math.min(1, (now - start) / duration);
+      node.textContent = paint(motion.counterAt(from, value, progress));
+      if (progress < 1) {
+        counterFrames.set(node, window.requestAnimationFrame(step));
+        return;
+      }
+      node.textContent = paint(value);
+      counterFrames.delete(node);
+    };
+    counterFrames.set(node, window.requestAnimationFrame(step));
+  }
+
+  /**
+   * Slides the cards that stayed to their new place with a soft spring.
+   * @param {{ node: HTMLElement, dx: number, dy: number }[]} items
+   */
+  function playSpring(items) {
+    if (!items.length) return;
+    const duration = 520;
+    const start = performance.now();
+    for (const item of items) {
+      item.node.style.transition = 'none';
+    }
+    const step = (now) => {
+      const progress = Math.min(1, (now - start) / duration);
+      const eased = motion.easeSpring(progress);
+      for (const item of items) {
+        const scale = 1 - eased;
+        item.node.style.transform = `translate(${item.dx * scale}px, ${item.dy * scale}px)`;
+      }
+      if (progress < 1) {
+        window.requestAnimationFrame(step);
+        return;
+      }
+      for (const item of items) {
+        item.node.style.transform = '';
+        item.node.style.transition = '';
+      }
+    };
+    window.requestAnimationFrame(step);
+  }
+
+  /**
+   * Takes a card out of the flow, so the cards below it can move up, and lets
+   * it shrink away instead of blinking out.
+   * @param {HTMLElement} node
+   */
+  function detachForExit(node) {
+    const parent = node.parentElement;
+    if (!parent) return;
+    const rect = node.getBoundingClientRect();
+    const parentRect = parent.getBoundingClientRect();
+    node.style.position = 'absolute';
+    node.style.left = `${rect.left - parentRect.left - parent.clientLeft}px`;
+    node.style.top = `${rect.top - parentRect.top - parent.clientTop}px`;
+    node.style.width = `${rect.width}px`;
+    node.style.margin = '0';
+    node.classList.add('task--leaving');
+    node.classList.add('task--leave');
+    const remove = () => {
+      node.remove();
+    };
+    node.addEventListener('animationend', remove, { once: true });
+    window.setTimeout(remove, 800);
+  }
+
+  /**
+   * Puts fresh content into a card that is already on the board, so the card
+   * keeps its place in the list.
+   * @param {HTMLElement} node
+   * @param {HTMLElement} fresh
+   */
+  function refreshRow(node, fresh) {
+    const wasFresh = node.classList.contains('task--fresh');
+    node.className = fresh.className;
+    node.dataset.id = fresh.dataset.id;
+    node.replaceChildren(...fresh.childNodes);
+    if (wasFresh && fresh.classList.contains('task--fresh')) {
+      // The Agent touched the same card again: the highlight has to start over.
+      node.classList.remove('task--fresh');
+      void node.offsetWidth;
+      node.classList.add('task--fresh');
+    }
+  }
+
+  /** @type {WeakMap<HTMLElement, number>} */
+  const freshTimers = new WeakMap();
+
+  /**
+   * The highlight of a card the Agent touched fades away on its own.
+   * @param {HTMLElement} node
+   */
+  function scheduleFreshFade(node) {
+    const previous = freshTimers.get(node);
+    if (previous) window.clearTimeout(previous);
+    const timer = window.setTimeout(() => {
+      node.classList.remove('task--fresh');
+      freshTimers.delete(node);
+    }, 900);
+    freshTimers.set(node, timer);
+  }
+
+  /**
+   * Keeps the list in place while the content changes: cards that stay slide
+   * to their new place, new cards fade in, removed cards shrink away.
+   * @param {{ key: string, node: HTMLElement }[]} items
+   */
+  function reconcileList(items) {
+    const list = el.list;
+    /** @type {Map<string, HTMLElement>} */
+    const current = new Map();
+    for (const child of list.children) {
+      const key = child.dataset.key;
+      if (key) current.set(key, child);
+    }
+
+    const wanted = new Set(items.map((item) => item.key));
+    const animated = !prefersReducedMotion();
+    // Where every card stands right now.
+    /** @type {Map<string, DOMRect>} */
+    const before = new Map();
+    if (animated) {
+      for (const [key, node] of current) {
+        if (!wanted.has(key)) continue;
+        before.set(key, node.getBoundingClientRect());
+      }
+    }
+
+    // Cards that leave the board step out of the flow, so the rest can move up.
+    for (const [key, node] of [...current]) {
+      if (wanted.has(key)) continue;
+      current.delete(key);
+      if (animated) detachForExit(node);
+      else node.remove();
+    }
+
+    // Put the cards in the new order.
+    /** @type {Map<string, HTMLElement>} */
+    const placed = new Map();
+    let next = null;
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index];
+      const existing = current.get(item.key);
+      let node = existing;
+      if (node) {
+        refreshRow(node, item.node);
+      } else {
+        node = item.node;
+        node.classList.add('task--enter');
+        const delay = animated ? motion.cascadeDelay(index, 24, 6) : 0;
+        if (delay) node.style.animationDelay = `${delay}ms`;
+        // The entrance is over after a moment, so the card can light up again.
+        window.setTimeout(() => node.classList.remove('task--enter'), 320 + delay);
+      }
+      current.delete(item.key);
+      placed.set(item.key, node);
+      list.insertBefore(node, next);
+      next = node;
+    }
+
+    for (const node of placed.values()) {
+      if (node.classList.contains('task--fresh')) scheduleFreshFade(node);
+    }
+
+    if (!animated || skipFlip) return;
+
+    // Slide the cards that stayed to their new place.
+    /** @type {{ node: HTMLElement, dx: number, dy: number }[]} */
+    const moved = [];
+    for (const [key, node] of placed) {
+      const oldRect = before.get(key);
+      if (!oldRect) continue;
+      if (node.classList.contains('task--dragging')) continue;
+      const delta = motion.flipDelta(oldRect, node.getBoundingClientRect());
+      if (!motion.shouldFlip(delta.dx, delta.dy)) continue;
+      moved.push({ node, dx: delta.dx, dy: delta.dy });
+    }
+    playSpring(moved);
+  }
+
+  /**
+   * Plays a short accent on one card, for example after a task is done.
+   * @param {string} id
+   * @param {string} className
+   */
+  function pulseTask(id, className) {
+    const node = el.list.querySelector(`.task[data-id="${id.replace(/"/g, '\\"')}"]`);
+    if (!node) return;
+    node.classList.remove(className);
+    void node.offsetWidth;
+    node.classList.add(className);
+    window.setTimeout(() => node.classList.remove(className), 700);
+  }
+
   /* ---------------- Rendering ---------------- */
 
   function render() {
@@ -665,10 +955,10 @@
     const todo = tasks.filter((task) => task.status === 'todo').length;
     const overdue = tasks.filter(isOverdue).length;
 
-    el.kpiTotal.textContent = String(tasks.length);
-    el.kpiActive.textContent = String(active);
-    el.kpiTodo.textContent = String(todo);
-    el.kpiDone.textContent = String(done);
+    setCounter(el.kpiTotal, tasks.length);
+    setCounter(el.kpiActive, active);
+    setCounter(el.kpiTodo, todo);
+    setCounter(el.kpiDone, done);
     el.kpiOverdue.textContent = overdue ? t('kpi.overdue', { count: overdue }) : t('kpi.overdue.none');
     el.kpiDoneHint.textContent = tasks.length
       ? t('kpi.share', { percent: Math.round((done / tasks.length) * 100) })
@@ -693,8 +983,18 @@
     segment(el.donutActive, active, percent(todo));
     segment(el.donutDone, done, percent(todo) + percent(active));
 
-    el.donutTotal.textContent = String(total);
-    el.donutPercent.textContent = total ? `${Math.round(percent(done))}%` : '—';
+    // The three segments catch up one after another.
+    el.donutTodo.style.transitionDelay = '0ms';
+    el.donutActive.style.transitionDelay = '40ms';
+    el.donutDone.style.transitionDelay = '80ms';
+
+    setCounter(el.donutTotal, total);
+    if (total) {
+      setCounter(el.donutPercent, Math.round(percent(done)), (value) => `${value}%`);
+    } else {
+      el.donutPercent.dataset.count = '0';
+      el.donutPercent.textContent = '—';
+    }
     el.donutPercent.title = t('kpi.share', { percent: Math.round(percent(done)) });
     el.legendTodo.textContent = String(todo);
     el.legendActive.textContent = String(active);
@@ -728,35 +1028,103 @@
       ...[...buckets.values()].map((bucket) => bucket.todo + bucket.active + bucket.done),
     );
 
-    el.activityBars.replaceChildren();
+    // The columns stay where they are, so the bars grow instead of blinking.
+    /** @type {Map<string, HTMLElement>} */
+    const columns = new Map();
+    for (const child of el.activityBars.children) {
+      const key = child.dataset.day;
+      if (key) columns.set(key, child);
+    }
+
     for (const key of days) {
       const bucket = buckets.get(key);
-      const total = bucket.todo + bucket.active + bucket.done;
-      const column = document.createElement('div');
-      column.className = 'activity__day';
-      column.title = `${i18n.formatDate(key)} — ${t('chart.day', { count: total })}`;
-
-      const stack = document.createElement('div');
-      stack.className = 'activity__stack';
-      for (const [key2, count] of [
-        ['todo', bucket.todo],
-        ['active', bucket.active],
-        ['done', bucket.done],
-      ]) {
-        if (!count) continue;
-        const part = document.createElement('span');
-        part.className = `activity__part activity__part--${key2}`;
-        part.style.height = `${(count / max) * 100}%`;
-        stack.append(part);
+      let column = columns.get(key);
+      if (!column) {
+        column = buildActivityColumn(key);
+        el.activityBars.append(column);
+        columns.set(key, column);
       }
-      column.append(stack);
+      updateActivityColumn(column, bucket, max);
+    }
 
-      const dayLabel = document.createElement('span');
-      dayLabel.className = 'activity__label';
-      dayLabel.textContent = key.slice(8);
-      column.append(dayLabel);
+    for (const [key, column] of [...columns]) {
+      if (days.includes(key)) continue;
+      column.remove();
+      columns.delete(key);
+    }
+  }
 
-      el.activityBars.append(column);
+  /**
+   * @param {string} key
+   * @returns {HTMLElement}
+   */
+  function buildActivityColumn(key) {
+    const column = document.createElement('div');
+    column.className = 'activity__day';
+    column.dataset.day = key;
+
+    const stack = document.createElement('div');
+    stack.className = 'activity__stack';
+    column.append(stack);
+
+    const dayLabel = document.createElement('span');
+    dayLabel.className = 'activity__label';
+    dayLabel.textContent = key.slice(8);
+    column.append(dayLabel);
+
+    return column;
+  }
+
+  /**
+   * @param {HTMLElement} column
+   * @param {{ todo: number, active: number, done: number }} bucket
+   * @param {number} max
+   */
+  function updateActivityColumn(column, bucket, max) {
+    const stack = column.querySelector('.activity__stack');
+    if (!stack) return;
+    const total = bucket.todo + bucket.active + bucket.done;
+    column.title = `${i18n.formatDate(column.dataset.day)} — ${t('chart.day', { count: total })}`;
+    /** @type {Map<string, HTMLElement>} */
+    const parts = new Map();
+    for (const part of stack.children) {
+      const status = part.dataset.status;
+      if (status) parts.set(status, part);
+    }
+
+    for (const [status, count] of [
+      ['todo', bucket.todo],
+      ['active', bucket.active],
+      ['done', bucket.done],
+    ]) {
+      let part = parts.get(status);
+      if (!count) {
+        if (part) {
+          part.remove();
+          parts.delete(status);
+        }
+        continue;
+      }
+      if (!part) {
+        part = document.createElement('span');
+        part.className = `activity__part activity__part--${status}`;
+        part.dataset.status = status;
+        part.style.height = '0%';
+        parts.set(status, part);
+        stack.append(part);
+        // The bar grows from nothing to its height.
+        window.requestAnimationFrame(() => {
+          part.style.height = `${(count / max) * 100}%`;
+        });
+      } else {
+        part.style.height = `${(count / max) * 100}%`;
+      }
+    }
+
+    // The stack always reads: to do, in work, done.
+    for (const status of ['todo', 'active', 'done']) {
+      const part = parts.get(status);
+      if (part) stack.append(part);
     }
   }
 
@@ -787,8 +1155,8 @@
 
   function renderList() {
     const list = visibleTasks();
-    el.list.replaceChildren();
-    el.list.setAttribute('aria-busy', String(state.loading));
+    /** @type {{ key: string, node: HTMLElement }[]} */
+    const items = [];
 
     if (state.view.group === 'due') {
       // The list can be grouped by due date: overdue, today, tomorrow, this week, later, no date.
@@ -803,16 +1171,19 @@
       for (const key of GROUP_ORDER) {
         const bucket = buckets.get(key);
         if (!bucket || !bucket.length) continue;
-        el.list.append(buildGroupHeader(key, bucket.length));
+        items.push({ key: `group:${key}`, node: buildGroupHeader(key, bucket.length) });
         for (const task of bucket) {
-          el.list.append(buildRow(task));
+          items.push({ key: task.id, node: buildRow(task) });
         }
       }
     } else {
       for (const task of list) {
-        el.list.append(buildRow(task));
+        items.push({ key: task.id, node: buildRow(task) });
       }
     }
+
+    reconcileList(items);
+    el.list.setAttribute('aria-busy', String(state.loading));
 
     const archivedCount = state.tasks.filter((task) => task.archived).length;
     const archivedView = state.view.archived === 'archived';
@@ -868,6 +1239,7 @@
   function buildGroupHeader(key, count) {
     const item = document.createElement('li');
     item.className = 'task-group';
+    item.dataset.key = `group:${key}`;
     const title = document.createElement('h3');
     title.className = 'task-group__title';
     title.textContent = t(`group.${key}`);
@@ -890,6 +1262,7 @@
     const item = document.createElement('li');
     item.className = 'task';
     item.dataset.id = task.id;
+    item.dataset.key = task.id;
     item.draggable = true;
     if (task.status === 'done') item.classList.add('task--done');
     if (task.pinned) item.classList.add('task--pinned');
@@ -1146,6 +1519,9 @@
 
   /* ---------------- Drag and drop ---------------- */
 
+  /** @type {{ node: HTMLElement, after: boolean } | null} */
+  let dropMark = null;
+
   function initDragAndDrop() {
     el.list.addEventListener('dragstart', (event) => {
       const row = event.target.closest('.task');
@@ -1163,10 +1539,10 @@
       const row = event.target.closest('.task');
       if (!row || row.dataset.id === state.dragId) return;
       event.preventDefault();
-      clearDropMarks();
       const box = row.getBoundingClientRect();
       const after = event.clientY > box.top + box.height / 2;
-      row.classList.add(after ? 'task--drop-after' : 'task--drop-before');
+      // The mark stays where it is, so the line does not blink while the pointer moves.
+      setDropMark(row, after);
     });
 
     el.list.addEventListener('drop', (event) => {
@@ -1186,7 +1562,24 @@
     });
   }
 
+  /**
+   * @param {HTMLElement | null} node
+   * @param {boolean} after
+   */
+  function setDropMark(node, after) {
+    if (dropMark && dropMark.node === node && dropMark.after === after) return;
+    clearDropMarks();
+    if (!node) return;
+    node.classList.add(after ? 'task--drop-after' : 'task--drop-before');
+    dropMark = { node, after };
+  }
+
   function clearDropMarks() {
+    if (dropMark) {
+      dropMark.node.classList.remove('task--drop-before', 'task--drop-after');
+      dropMark = null;
+      return;
+    }
     for (const node of el.list.querySelectorAll('.task--drop-before, .task--drop-after')) {
       node.classList.remove('task--drop-before', 'task--drop-after');
     }
@@ -1270,6 +1663,7 @@
     try {
       const payload = await patchTask(task.id, { status: done ? 'done' : 'todo' });
       const repeated = Boolean(payload && payload.spawned);
+      pulseTask(task.id, 'task--pop');
       toast(repeated ? t('toast.repeated') : done ? t('toast.done') : t('toast.undone'), {
         label: t('toast.undo'),
         onClick: () => void undo(),
