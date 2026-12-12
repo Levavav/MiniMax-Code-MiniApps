@@ -848,7 +848,9 @@
     const current = new Map();
     for (const child of list.children) {
       const key = child.dataset.key;
-      if (key) current.set(key, child);
+      // A card that is already on its way out keeps its place until it is gone.
+      if (!key || child.classList.contains('task--leaving')) continue;
+      current.set(key, child);
     }
 
     const wanted = new Set(items.map((item) => item.key));
