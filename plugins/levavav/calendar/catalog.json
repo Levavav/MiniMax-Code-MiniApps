@@ -1,0 +1,14 @@
+{
+  "en": {
+    "title": "Calendar",
+    "description": "Local calendar that mirrors your .ics files and gives the Agent access to the agenda. Import an .ics file from Google, Outlook, Yandex, Apple, Linear or Notion; imported events are a mirror, so editing one creates a local override and the original file is never touched. The page shows today, the week and the month, free windows between meetings and the meetings that still need preparation. The Agent reads the same events, answers what is on today, finds a free slot, creates a meeting from a chat and gathers a briefing before a meeting.",
+    "readme": "README.md",
+    "credit": "[Lev](https://github.com/Levavav)"
+  },
+  "zh-CN": {
+    "title": "日历",
+    "description": "本地日历，镜像你的 .ics 文件，并把日程交给 Agent。导入来自 Google、Outlook、Yandex、Apple、Linear 或 Notion 的 .ics 文件；导入的事件只是镜像，修改会生成本地覆盖，原始文件不会被改动。页面显示今天、本周和本月、会议之间的空闲时间，以及仍需准备会议。Agent 读取同一份日程，回答今天有什么、什么时候有空、从对话里创建会议，并在会议前整理简报。",
+    "readme": "README.zh-CN.md",
+    "credit": "[Lev](https://github.com/Levavav)"
+  }
+}

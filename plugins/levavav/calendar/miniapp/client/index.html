@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Календарь</title>
+    <link rel="stylesheet" href="assets/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main" data-i18n="skip.link">Перейти к содержимому</a>
+
+    <header class="topbar">
+      <div class="topbar__brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" focusable="false">
+            <rect x="3.5" y="5" width="17" height="15" rx="3" />
+            <path d="M3.5 10h17M8 3v4M16 3v4" />
+            <path d="M8 14.5l2.5 2.5L16 12" />
+          </svg>
+        </span>
+        <div class="topbar__text">
+          <h1 class="topbar__title" data-i18n="app.title">Календарь</h1>
+          <p class="topbar__subtitle" data-i18n="app.subtitle">
+            События из файлов .ics, свободные окна и помощь Агента.
+          </p>
+        </div>
+      </div>
+      <div class="topbar__actions">
+        <button type="button" class="btn btn--ghost" id="refresh">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M20 12a8 8 0 1 1-2.6-5.9" />
+            <path d="M20 4v4h-4" />
+          </svg>
+          <span data-i18n="btn.refresh">Обновить</span>
+        </button>
+        <button type="button" class="btn btn--ghost" id="lang-toggle" data-i18n-aria="btn.lang.aria" aria-label="Сменить язык интерфейса">
+          <span id="lang-label">EN</span>
+        </button>
+        <button type="button" class="btn btn--ghost" id="theme-toggle" data-i18n-aria="btn.theme.aria" aria-label="Переключить тему оформления">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="12" r="4.5" />
+            <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4" />
+          </svg>
+          <span id="theme-label">Тема: авто</span>
+        </button>
+        <button type="button" class="btn btn--primary" id="new-event">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span data-i18n="btn.newEvent">Новое событие</span>
+        </button>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" data-i18n-aria="tabs.label" aria-label="Разделы календаря">
+      <button type="button" class="tab" role="tab" id="tab-today" data-tab="today" aria-controls="panel-today" aria-selected="true" tabindex="0">
+        <span data-i18n="tab.today">Сегодня</span>
+      </button>
+      <button type="button" class="tab" role="tab" id="tab-grid" data-tab="grid" aria-controls="panel-grid" aria-selected="false" tabindex="-1">
+        <span data-i18n="tab.grid">Неделя / Месяц</span>
+      </button>
+      <button type="button" class="tab" role="tab" id="tab-calendars" data-tab="calendars" aria-controls="panel-calendars" aria-selected="false" tabindex="-1">
+        <span data-i18n="tab.calendars">Календари</span>
+      </button>
+      <button type="button" class="tab" role="tab" id="tab-settings" data-tab="settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">
+        <span data-i18n="tab.settings">Настройки</span>
+      </button>
+    </nav>
+
+    <main class="page" id="main">
+      <!-- Вкладка «Сегодня» -->
+      <section class="panel" id="panel-today" role="tabpanel" aria-labelledby="tab-today" tabindex="0">
+        <div class="today__date">
+          <p class="today__day" id="today-day">—</p>
+          <div class="today__meta">
+            <span class="today__label" data-i18n="today.date">Текущая дата</span>
+            <span class="today__full" id="today-full">—</span>
+          </div>
+        </div>
+
+        <div class="alert" id="error-banner" role="alert" hidden>
+          <p class="alert__text" id="error-text">Не удалось загрузить календарь.</p>
+          <button type="button" class="btn btn--secondary" id="retry" data-i18n="btn.retry">Повторить</button>
+        </div>
+
+        <section class="section" aria-labelledby="today-timeline-title">
+          <div class="section__head">
+            <h2 class="section__title" id="today-timeline-title" data-i18n="today.timeline">События дня</h2>
+            <p class="section__meta" id="today-count"></p>
+          </div>
+          <ul class="timeline" id="today-timeline"></ul>
+        </section>
+
+        <section class="section" aria-labelledby="today-slots-title">
+          <div class="section__head">
+            <h2 class="section__title" id="today-slots-title" data-i18n="today.slots">Свободные окна</h2>
+            <p class="section__meta" id="today-slots-hint"></p>
+          </div>
+          <div class="slots" id="today-slots"></div>
+        </section>
+
+        <section class="section" aria-labelledby="today-decision-title">
+          <div class="section__head">
+            <h2 class="section__title" id="today-decision-title" data-i18n="today.decision">Нужно ваше решение</h2>
+          </div>
+          <div class="decision" id="today-decision"></div>
+        </section>
+
+        <section class="section" aria-labelledby="today-next-title">
+          <div class="section__head">
+            <h2 class="section__title" id="today-next-title" data-i18n="today.next">Следующие события</h2>
+          </div>
+          <ul class="timeline" id="today-next"></ul>
+        </section>
+      </section>
+
+      <!-- Вкладка «Неделя / Месяц» -->
+      <section class="panel" id="panel-grid" role="tabpanel" aria-labelledby="tab-grid" tabindex="0" hidden>
+        <div class="grid-toolbar">
+          <div class="section__tools">
+            <button type="button" class="btn btn--ghost btn--icon-only" id="grid-prev" data-i18n-aria="btn.prev.aria" aria-label="Предыдущий период">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M14.5 5.5 8 12l6.5 6.5" />
+              </svg>
+            </button>
+            <button type="button" class="btn btn--ghost btn--icon-only" id="grid-next" data-i18n-aria="btn.next.aria" aria-label="Следующий период">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M9.5 5.5 16 12l-6.5 6.5" />
+              </svg>
+            </button>
+            <button type="button" class="btn btn--secondary" id="grid-today" data-i18n="btn.today">Сегодня</button>
+          </div>
+          <p class="grid-range" id="grid-range">—</p>
+          <div class="segmented" role="group" aria-label="Вид календаря" data-i18n-aria="grid.view.aria" id="grid-mode">
+            <button type="button" class="segmented__item" data-mode="week" aria-pressed="true" data-i18n="grid.week">Неделя</button>
+            <button type="button" class="segmented__item" data-mode="month" aria-pressed="false" data-i18n="grid.month">Месяц</button>
+          </div>
+        </div>
+
+        <div class="grid" id="grid">
+          <div class="grid__head" id="grid-head"></div>
+          <div class="grid__body" id="grid-body"></div>
+        </div>
+        <div id="grid-empty"></div>
+      </section>
+
+      <!-- Вкладка «Календари» -->
+      <section class="panel" id="panel-calendars" role="tabpanel" aria-labelledby="tab-calendars" tabindex="0" hidden>
+        <div class="section__head">
+          <h2 class="section__title" data-i18n="calendars.heading">Календари</h2>
+          <div class="section__tools">
+            <button type="button" class="btn btn--secondary" id="calendar-add" data-i18n="calendars.new">Новый календарь</button>
+            <button type="button" class="btn btn--ghost" id="calendar-import" data-i18n="calendars.import">Импорт .ics</button>
+            <button type="button" class="btn btn--ghost" id="calendar-export" data-i18n="calendars.export">Экспорт .ics</button>
+            <input type="file" id="import-file" accept=".ics" hidden />
+          </div>
+        </div>
+        <ul class="calendars" id="calendars"></ul>
+      </section>
+
+      <!-- Вкладка «Настройки» -->
+      <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+        <h2 class="section__title" data-i18n="settings.heading">Настройки</h2>
+
+        <div class="settings">
+          <div class="settings__grid">
+            <div class="field">
+              <label class="field__label" for="setting-default-calendar" data-i18n="settings.defaultCalendar">Календарь по умолчанию</label>
+              <select class="input" id="setting-default-calendar"></select>
+            </div>
+
+            <div class="field">
+              <label class="field__label" for="setting-week-start" data-i18n="settings.weekStart">Первый день недели</label>
+              <select class="input" id="setting-week-start">
+                <option value="1" data-i18n="settings.weekStart.monday">Понедельник</option>
+                <option value="7" data-i18n="settings.weekStart.sunday">Воскресенье</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label class="field__label" for="setting-timezone" data-i18n="settings.timezone">Часовой пояс</label>
+              <input class="input" id="setting-timezone" type="text" autocomplete="off" spellcheck="false" />
+              <p class="field__hint" data-i18n="settings.timezone.hint">Метка для Агента. Время в календаре остаётся местным.</p>
+            </div>
+
+            <div class="field">
+              <span class="field__label" data-i18n="settings.workHours">Рабочие часы</span>
+              <div class="settings__grid">
+                <div class="field">
+                  <label class="field__label" for="setting-work-start" data-i18n="settings.workStart">Начало</label>
+                  <input class="input" id="setting-work-start" type="time" />
+                </div>
+                <div class="field">
+                  <label class="field__label" for="setting-work-end" data-i18n="settings.workEnd">Конец</label>
+                  <input class="input" id="setting-work-end" type="time" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="section__head">
+            <div class="section__tools">
+              <button type="button" class="btn btn--primary" id="settings-save" data-i18n="settings.save">Сохранить</button>
+              <span class="settings__saved" id="settings-saved" hidden></span>
+            </div>
+          </div>
+
+          <div class="settings__danger">
+            <h3 class="section__title" data-i18n="settings.danger">Опасные действия</h3>
+            <div class="section__head">
+              <div class="section__tools">
+                <button type="button" class="btn btn--secondary" id="settings-delete-imported" data-i18n="settings.deleteImported">Удалить всё импортированное</button>
+                <button type="button" class="btn btn--danger" id="settings-reset" data-i18n="settings.reset">Сбросить всё</button>
+              </div>
+            </div>
+            <p class="field__hint" data-i18n="settings.deleteImported.hint">Удаляет импортированные события и импортированные календари.</p>
+            <p class="field__hint" data-i18n="settings.reset.hint">Удаляет все календари и события и создаёт чистый календарь.</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Окно события -->
+    <dialog class="dialog" id="event-dialog" aria-labelledby="event-dialog-title">
+      <form class="dialog__form" id="event-form" method="dialog" novalidate>
+        <h2 class="dialog__title" id="event-dialog-title" data-i18n="dialog.event.new">Новое событие</h2>
+
+        <div class="field">
+          <label class="field__label" for="event-title"><span data-i18n="field.title">Название</span></label>
+          <input class="input" id="event-title" name="title" maxlength="200" required data-i18n-placeholder="field.title.placeholder" placeholder="О чём это событие" />
+          <p class="field__error" id="event-title-error" hidden></p>
+        </div>
+
+        <div class="field">
+          <label class="field__label" for="event-calendar" data-i18n="field.calendar">Календарь</label>
+          <select class="input" id="event-calendar" name="calendarId"></select>
+        </div>
+
+        <div class="dialog__grid">
+          <div class="field">
+            <label class="field__label" for="event-start" data-i18n="field.start">Начало</label>
+            <input class="input" id="event-start" name="start" type="datetime-local" required />
+          </div>
+          <div class="field">
+            <label class="field__label" for="event-end" data-i18n="field.end">Конец</label>
+            <input class="input" id="event-end" name="end" type="datetime-local" />
+          </div>
+        </div>
+
+        <div class="field field--check">
+          <input type="checkbox" id="event-all-day" name="allDay" />
+          <label for="event-all-day" data-i18n="field.allDay">Весь день</label>
+        </div>
+
+        <div class="field">
+          <label class="field__label" for="event-location" data-i18n="field.location">Место</label>
+          <input class="input" id="event-location" name="location" maxlength="200" data-i18n-placeholder="field.location.placeholder" placeholder="Где это происходит" />
+        </div>
+
+        <div class="field">
+          <label class="field__label" for="event-description" data-i18n="field.description">Описание</label>
+          <textarea class="input input--area" id="event-description" name="description" maxlength="2000" data-i18n-placeholder="field.description.placeholder" placeholder="Заметки к событию"></textarea>
+        </div>
+
+        <div class="field" id="event-repeat-field">
+          <label class="field__label" for="event-repeat" data-i18n="field.repeat">Повтор</label>
+          <select class="input" id="event-repeat" name="repeat">
+            <option value="" data-i18n="repeat.none">Не повторять</option>
+            <option value="daily" data-i18n="repeat.daily">Каждый день</option>
+            <option value="weekly" data-i18n="repeat.weekly">Каждую неделю</option>
+            <option value="every weekday" data-i18n="repeat.weekdays">По будням</option>
+            <option value="monthly" data-i18n="repeat.monthly">Ежемесячно</option>
+            <option value="yearly" data-i18n="repeat.yearly">Ежегодно</option>
+            <option value="every monday" data-i18n="repeat.monday">Каждый понедельник</option>
+            <option value="every tuesday" data-i18n="repeat.tuesday">Каждый вторник</option>
+            <option value="every wednesday" data-i18n="repeat.wednesday">Каждую среду</option>
+            <option value="every thursday" data-i18n="repeat.thursday">Каждый четверг</option>
+            <option value="every friday" data-i18n="repeat.friday">Каждую пятницу</option>
+            <option value="every saturday" data-i18n="repeat.saturday">Каждую субботу</option>
+            <option value="every sunday" data-i18n="repeat.sunday">Каждое воскресенье</option>
+          </select>
+        </div>
+
+        <div class="field" id="event-scope-field" hidden>
+          <label class="field__label" for="event-scope" data-i18n="field.scope">Что правим</label>
+          <select class="input" id="event-scope" name="scope">
+            <option value="occurrence" data-i18n="scope.occurrence">Только это событие</option>
+            <option value="series" data-i18n="scope.series">Всю серию повторов</option>
+          </select>
+        </div>
+
+        <p class="form-error" id="event-error" role="alert" hidden></p>
+
+        <div class="dialog__actions">
+          <button type="button" class="btn btn--link btn--link--danger" id="event-delete" hidden data-i18n="dialog.event.delete">Удалить событие</button>
+          <button type="button" class="btn btn--secondary" id="event-prepare" data-action="prepare" hidden data-i18n="btn.prepare">Подготовить</button>
+          <button type="button" class="btn btn--secondary" id="event-to-chat" data-action="to-chat" hidden data-i18n="btn.toChat">В чат</button>
+          <button type="button" class="btn btn--secondary" data-close="event-dialog" data-i18n="btn.cancel">Отмена</button>
+          <button type="submit" class="btn btn--primary" id="event-save" data-i18n="btn.save">Сохранить</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Окно дня -->
+    <dialog class="dialog" id="day-dialog" aria-labelledby="day-dialog-title">
+      <div class="dialog__form">
+        <h2 class="dialog__title" id="day-dialog-title" data-i18n="dialog.day.title">События дня</h2>
+        <p class="dialog__text" id="day-dialog-date"></p>
+        <ul class="timeline" id="day-dialog-events"></ul>
+        <div class="dialog__actions">
+          <button type="button" class="btn btn--secondary" data-close="day-dialog" data-i18n="btn.close">Закрыть</button>
+          <button type="button" class="btn btn--primary" id="day-dialog-add" data-i18n="dialog.day.add">Добавить событие</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Подтверждение действия -->
+    <dialog class="dialog" id="confirm-dialog" aria-labelledby="confirm-title">
+      <form class="dialog__form" method="dialog">
+        <h2 class="dialog__title" id="confirm-title" data-i18n="dialog.confirm.title">Подтвердите действие</h2>
+        <p class="dialog__text" id="confirm-text"></p>
+        <div class="dialog__actions">
+          <button type="submit" class="btn btn--secondary" value="cancel" data-i18n="btn.cancel">Отмена</button>
+          <button type="submit" class="btn btn--danger" value="confirm" id="confirm-ok" data-i18n="btn.delete">Удалить</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden>
+      <span id="toast-text"></span>
+    </div>
+
+    <script src="assets/i18n.js"></script>
+    <script src="assets/motion.js"></script>
+    <script src="assets/app.js"></script>
+  </body>
+</html>

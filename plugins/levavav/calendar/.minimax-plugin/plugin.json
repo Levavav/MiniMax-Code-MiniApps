@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "name": "calendar",
+  "displayName": "Calendar",
+  "version": "1.0.0",
+  "description": "Local calendar that mirrors the user's .ics files and gives the Agent access to the agenda. Events arrive by importing an .ics file from Google, Outlook, Yandex, Apple, Linear or Notion; imported events are a mirror, so editing one creates a local override and the original file is never touched. The page shows today, the week and the month, free windows between meetings, and the meetings that still need preparation. The Agent reads the same events through MCP tools, answers what is on today, finds a free slot, creates a meeting from a chat, and gathers a briefing from the user's files before a meeting.",
+  "author": "Levavav",
+  "icon": "icon.png",
+  "category": "Productivity",
+  "exampleQueries": [
+    "Open the calendar.",
+    "What do I have today?",
+    "When am I free this week?",
+    "Add a meeting \"Review of the release\" tomorrow at 15:00.",
+    "Import my work calendar from a .ics file.",
+    "Prepare a briefing for my next meeting."
+  ],
+  "apps": [],
+  "mcpServers": [
+    "servers.mcp.json"
+  ],
+  "skills": [
+    "skills/calendar/SKILL.md"
+  ]
+}
