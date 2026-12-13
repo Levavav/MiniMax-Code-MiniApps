@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "mcpServers": {
+    "calendar": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:9/mcp/calendar",
+      "headers": {},
+      "description": "Events from the user's local Calendar: list, create, update, delete, import and export .ics.",
+      "timeout": 30000
+    }
+  }
+}
